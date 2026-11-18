@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ChangeEvent, CSSProperties, PointerEvent } from "react";
 import DiceBox from "@3d-dice/dice-box-threejs";
 import ChatPanel from "./ChatPanel";
 import ChangePassword from "./ChangePassword";
+import { EngineSettings, SheetLinkSelect, SheetsPanel, SheetWindowHost } from "./SheetsPanel";
+import { LibraryContents } from "./LibraryContents";
+import { RollPopup } from "./RollPopup";
+import { useSheets } from "./useSheets";
 import { prepareMap, prepareThumb, prepareToken, upload } from "./imageUtils";
 import { signOut, socket } from "./socket";
 import { row } from "./styles";
 import type {
-  Drawing, Init, InitiativeState, Invite, MapInfo, MapSummary, MapsPayload, Measure, Member, Msg, Roll,
-  SavedToken, Tier, TierInfo, Token,
+  Drawing, InitEntry, Init, InitiativeState, Invite, MapInfo, MapSummary, MapsPayload, Measure, Member, Msg,
+  Roll, SavedToken, Tier, TierInfo, Token,
 } from "./types";
+import { TrashIcon } from "./TrashIcon";
 
 
 type DiceBoxLike = {
@@ -24,7 +30,7 @@ type TokenPatch = {
 type View = { x: number; y: number; z: number }; // pan in screen px, zoom factor
 type Pt = { x: number; y: number };
 type Dims = { w: number; h: number };
-type Tab = "token" | "chat" | "initiative" | "tokens" | "library" | "invite" | "settings";
+type Tab = "token" | "chat" | "initiative" | "tokens" | "library" | "invite" | "settings" | "sheets";
 type Tool = "none" | "line" | "circle" | "range";
 // A measurement on the map, in map pixels. A range ruler is centered on a token (it follows it) or on a point.
 type Ruler = { kind: "line" | "circle" | "range"; ax: number; ay: number; bx: number; by: number; tokenId?: string };
@@ -80,6 +86,7 @@ const TAB_ICONS: Record<Tab, { src: string; label: string }> = {
   settings: { src: "/assets/gearsettings.webp", label: "Settings" },
   library: { src: "/assets/library.svg", label: "Library" },
   initiative: { src: "/assets/sword.webp", label: "Initiative" },
+    sheets: { src: "/assets/sheet.svg", label: "Character sheets" },
 };
 
 // The action buttons shown for a selected token. What each one does comes later.
@@ -189,7 +196,7 @@ const snapPos = (d: Dims, size: number, x: number, y: number): Pt =>
 function constrain(v: View, w: number, h: number, d: Dims): View {
   const fix = (pos: number, mapSize: number, viewSize: number) => {
     const s = mapSize * v.z;
-    if (s <= viewSize) return (viewSize - s) / 2;
+        if (s <= viewSize) return Math.min(viewSize - s, Math.max(0, pos)); // fits: drag it anywhere across the screen
     return Math.min(EDGE, Math.max(viewSize - s - EDGE, pos));
   };
   return { x: fix(v.x, d.w, w), y: fix(v.y, d.h, h), z: v.z };
@@ -226,7 +233,7 @@ const toastText = (m: Msg) =>
   m.kind === "action"
     ? m.text ?? ""
     : m.kind === "roll" && m.roll
-      ? `${m.fromName} rolled ${m.roll.formula} = ${m.roll.total}`
+      ? `${m.fromName} rolled ${m.roll.label ? m.roll.label + " " : ""}${m.roll.formula} = ${m.roll.total}`
       : `${m.fromName}${m.to ? " (whisper)" : ""}: ${m.text ?? ""}`;
 
 export default function Game({ init }: { init: Init }) {
@@ -257,6 +264,7 @@ export default function Game({ init }: { init: Init }) {
   const [showNames, setShowNames] = useState(() => loadFlag(NAMES_KEY, false));
 
   // panel and menu
+    const sheets = useSheets(); // the game engine of this table and the character sheets
   const [open, setOpen] = useState(isGm); // GM starts with the panel open, players with it closed
   const [tab, setTab] = useState<Tab>(isGm ? "tokens" : "token");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -364,9 +372,20 @@ export default function Game({ init }: { init: Init }) {
     }
   };
 
+    // The Sheets tab only exists when a game engine is chosen in Settings
+  const hasSheets = sheets.engine !== "default";
+  const sheetsTab: Tab[] = hasSheets ? ["sheets"] : [];
   const tabs: Tab[] = isGm
-    ? ["chat", "initiative", "tokens", "library", "invite", "settings"]
-    : ["token", "chat", "initiative", "settings"];
+    ? ["chat", "initiative", "tokens", ...sheetsTab, "library", "invite", "settings"]
+   : ["token", ...sheetsTab, ...(hasSheets ? (["library"] as Tab[]) : []), "chat", "initiative"];
+
+
+  // If the engine is switched back to Default while the Sheets tab is open, go to the tokens
+  useEffect(() => {
+    if ((tab === "sheets" || (tab === "library" && !isGm)) && !hasSheets) setTab(isGm ? "tokens" : "token");
+    if (!isGm && tab === "settings") setTab("token"); // players have no Settings tab
+
+  }, [tab, hasSheets, isGm]);
 
   useEffect(() => {
     chatVisible.current = open && tab === "chat";
@@ -869,7 +888,9 @@ export default function Game({ init }: { init: Init }) {
     if (last && last.id === id && now - last.t < 400) {
       lastTap.current = null;
       setSelectedId(id);
-      openTab(isGm ? "tokens" : "token");
+      const sid = tokens[id]?.sheetId;
+      if (sid && sheets.sheets[sid]) sheets.openSheet(sid); // a token with a character sheet opens the sheet
+      else openTab(isGm ? "tokens" : "token");
     } else {
       lastTap.current = { id, t: now };
       setSelectedId(id);
@@ -1002,8 +1023,11 @@ export default function Game({ init }: { init: Init }) {
       const d = dims.current;
       const xs = g.orig.map((q) => q[0]);
       const ys = g.orig.map((q) => q[1]);
-      dx = clamp(dx, -Math.min(...xs), d.w - Math.max(...xs));
-      dy = clamp(dy, -Math.min(...ys), d.h - Math.max(...ys));
+            // the shape may hang over the map edge until half of it is outside (its centre stays on the map)
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      dx = clamp(dx, -cx, d.w - cx);
+      dy = clamp(dy, -cy, d.h - cy);
       const pts = g.orig.map((q) => [Math.round((q[0] + dx) * 10) / 10, Math.round((q[1] + dy) * 10) / 10] as [number, number]);
       dragPoly.current = pts;
       setDrawings((all) => all.map((x) => (x.id === g.id ? { ...x, points: pts } : x)));
@@ -1251,13 +1275,19 @@ export default function Game({ init }: { init: Init }) {
   };
 
   // Highest first; tokens without a value at the end
-  const initRows = [...initiative.entries]
-    .filter((e) => tokens[e.tokenId])
-    .sort(
-      (a, b) =>
-        (b.value ?? -Infinity) - (a.value ?? -Infinity) ||
-        tokens[a.tokenId].label.localeCompare(tokens[b.tokenId].label)
-    );
+    // Highest first (the server decides the order, so ties are the same for everyone). No value: at the end.
+  const initRows: InitEntry[] = [
+    ...initiative.order
+      .map((id) => initiative.entries.find((e) => e.tokenId === id))
+      .filter((e): e is InitEntry => !!e && !!tokens[e.tokenId]),
+    ...initiative.entries
+      .filter((e) => e.value === null && tokens[e.tokenId])
+      .sort((a, b) => tokens[a.tokenId].label.localeCompare(tokens[b.tokenId].label)),
+  ];
+  const turnName = (id: string | null) => (id && tokens[id] ? tokens[id].label : "-");
+  // Players: it is the turn of one of their tokens
+  const myTurn = initiative.active && !!initiative.current && tokens[initiative.current]?.ownerId === me.id;
+
   const notInList = Object.values(tokens).filter((t) => !initiative.entries.some((e) => e.tokenId === t.id));
   // Players: their own tokens that still need a roll
   const myPending =
@@ -1600,8 +1630,15 @@ export default function Game({ init }: { init: Init }) {
                     : `3px ${t.hidden ? "dashed" : "solid"} ${
                         t.ownerId === null ? "#222" : t.ownerId === me.id ? "#f1c40f" : "#fff"
                       }`,
-                  outline: t.hidden ? "2px dashed #fff" : "none",
-                  outlineOffset: 1,
+                                   outline:
+                    initiative.active && t.id === initiative.current
+                      ? "4px solid #f1c40f"
+                      : initiative.active && t.id === initiative.next
+                        ? "3px dashed #3498db"
+                        : t.hidden ? "2px dashed #fff" : "none",
+                  outlineOffset: 2,
+                  boxShadow:
+                    initiative.active && t.id === initiative.current ? "0 0 16px 5px rgba(241,196,15,.85)" : undefined,
                   transform: t.image ? `rotate(${t.rot ?? 0}deg) scaleX(${t.flip ? -1 : 1})` : undefined,
                   transition: "transform .15s",
                 }}
@@ -1758,8 +1795,7 @@ export default function Game({ init }: { init: Init }) {
           })}  
         </div>
         {/* 3D dice are drawn over the visible area, not the whole map; clicks pass through */}
-        <div id="dice-layer" style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 50 }} />
-          
+        {createPortal(<div id="dice-layer" style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: 200 }} />, document.body)}    
       </div>
 
       {/* ---------- ruler buttons and dice button ---------- */}
@@ -2069,40 +2105,30 @@ export default function Game({ init }: { init: Init }) {
           </div>
         </div>
       )}
-      {/* ---------- dice result popup ---------- */}
-      {rollPopup && (
+            {/* ---------- turn bar: round, whose turn it is and who is next ---------- */}
+      {initiative.active && initiative.current && (
         <div
-          onClick={() => setRollPopup(null)}
           style={{
-            ...floating, position: "absolute", left: "50%", top: narrow ? "14%" : "18%",
-            transform: "translateX(-50%)", zIndex: 130, padding: "12px 24px", textAlign: "center",
-            cursor: "pointer", minWidth: 150, maxWidth: "calc(100% - 32px)",
+            ...floating, position: "absolute", top: 12, zIndex: 98, padding: "6px 14px", fontSize: 13,
+            left: `calc((100% - ${open && !narrow ? PANEL_W + 12 : 0}px) / 2)`, transform: "translateX(-50%)",
+            maxWidth: `calc(100% - ${open && !narrow ? PANEL_W + 12 : 0}px - 150px)`,
+            display: "flex", gap: 12, alignItems: "center", justifyContent: "center", flexWrap: "wrap",
+            background: myTurn ? "#fff3b0" : "#fff", border: myTurn ? "2px solid #f1c40f" : "1px solid #bbb",
           }}
         >
-          <div style={{ fontSize: 12, color: "#555" }}>
-            {rollPopup.who} rolled {rollPopup.roll.formula}
-            {rollPopup.note ? ` (${rollPopup.note})` : ""}
-          </div>
-          <div style={{ fontSize: 48, fontWeight: 700, lineHeight: 1.1 }}>{rollPopup.roll.total}</div>
-          <div style={{ fontSize: 12, color: "#777" }}>
-            [
-            {rollPopup.roll.rolls.map((v, i) => (
-              <span
-                key={i}
-                style={
-                  rollPopup.roll.keep && !rollPopup.roll.keep[i]
-                    ? { textDecoration: "line-through", color: "#aaa" }
-                    : undefined
-                }
-              >
-                {v}
-                {i < rollPopup.roll.rolls.length - 1 ? ", " : ""}
-              </span>
-            ))}
-            ]
-          </div>
+          <b>Round {initiative.round}</b>
+          <span>
+            {myTurn ? "Your turn: " : "Now: "}
+            <b>{turnName(initiative.current)}</b>
+          </span>
+          <span style={{ color: "#555" }}>Next: {turnName(initiative.next)}</span>
         </div>
       )}
+      {/* the character sheet window: here, outside the side panel, so it works with the panel minimized */}
+  <SheetWindowHost api={sheets} isGm={isGm} />
+  {/* ---------- dice result popup (drawn above everything, see RollPopup.tsx) ---------- */}
+  <RollPopup popup={rollPopup} narrow={narrow} onClose={() => setRollPopup(null)} />
+      
             {/* ---------- action popups: ammo (Ranged Attack only), then target ---------- */}
       {picker && pickerSource && pickerAction && (
         <div
@@ -2215,7 +2241,7 @@ export default function Game({ init }: { init: Init }) {
       )}
 
       {/* ---------- GM dock (panel minimized) ---------- */}
-      {!open && isGm && (
+      {!open && (
         <div
           style={{
             position: "absolute", right: 12, bottom: 12, zIndex: 90, display: "flex", gap: 6,
@@ -2276,10 +2302,10 @@ export default function Game({ init }: { init: Init }) {
             ))}
             <button
               onClick={() => setOpen(false)}
-              title={isGm ? "Minimize" : "Close"}
+              title="Minimize"
               style={{ flex: "none", width: 36, border: "none", background: "transparent", cursor: "pointer", fontSize: 16 }}
             >
-              {isGm ? "–" : "✕"}
+              –
             </button>
           </div>
 
@@ -2292,22 +2318,43 @@ export default function Game({ init }: { init: Init }) {
             </div>
             
 
-                        {/* Initiative tracker */}
+            {/* Initiative tracker */}
             <div style={show("initiative")}>
               <div style={{ ...row, justifyContent: "space-between" }}>
                 <b>Initiative{initiative.active ? ` (d${initiative.die})` : ""}</b>
-                <span style={{ fontSize: 12, color: initiative.active ? "#1a7f37" : "#777" }}>
-                  {initiative.active ? "Running" : "Not started"}
+                <span style={{ fontSize: 13, fontWeight: 600, color: initiative.active ? "#1a7f37" : "#777" }}>
+                  {initiative.active ? `Round ${initiative.round}` : "Not started"}
                 </span>
               </div>
 
-              {isGm && (
-                <div style={{ ...row, marginTop: 8 }}>
-                  <button onClick={startInitiative}>
-                    {initiative.active ? "Restart initiative" : "Start initiative"}
-                  </button>
-                  <button onClick={endInitiative} disabled={!initiative.active}>End initiative</button>
+              {initiative.active && (
+                <div style={{ marginTop: 6, fontSize: 13 }}>
+                  <div>
+                    Now: <b>{initiative.current ? turnName(initiative.current) : "turns not started"}</b>
+                  </div>
+                  <div style={{ color: "#555" }}>Next: {turnName(initiative.next)}</div>
                 </div>
+              )}
+
+              {isGm && (
+                <>
+                  <div style={{ ...row, marginTop: 8 }}>
+                    <button onClick={startInitiative}>
+                      {initiative.active ? "Restart initiative" : "Start initiative"}
+                    </button>
+                    <button onClick={endInitiative} disabled={!initiative.active}>End initiative</button>
+                  </div>
+                  {initiative.active && (
+                    <div style={{ ...row, marginTop: 8 }}>
+                      <button onClick={() => socket.emit("initiativePrev")} disabled={!initiative.current}>
+                        ◀ Previous turn
+                      </button>
+                      <button onClick={() => socket.emit("initiativeNext")} disabled={initiative.order.length === 0}>
+                        {initiative.current ? "Next turn ▶" : "Start turns ▶"}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
 
               {!initiative.active && (
@@ -2326,12 +2373,14 @@ export default function Game({ init }: { init: Init }) {
                 initRows.map((e) => {
                   const t = tokens[e.tokenId];
                   const mineRow = t.ownerId === me.id;
+                  const isNow = e.tokenId === initiative.current;
+                  const isNext = e.tokenId === initiative.next && !isNow;
                   return (
                     <div
                       key={e.tokenId}
                       style={{
                         ...row, flexWrap: "nowrap", borderTop: "1px solid #eee", marginTop: 6, paddingTop: 6,
-                        background: mineRow ? "#fff9e0" : undefined,
+                        background: isNow ? "#fff3b0" : isNext ? "#e8f3ff" : mineRow ? "#fff9e0" : undefined,
                       }}
                     >
                       <span
@@ -2345,8 +2394,17 @@ export default function Game({ init }: { init: Init }) {
                         {t.label}
                         {t.hidden ? " (hidden)" : ""}
                       </span>
+                      {isNow && <b style={{ fontSize: 11, color: "#8a6d00" }}>NOW</b>}
+                      {isNext && <b style={{ fontSize: 11, color: "#1f6fb2" }}>NEXT</b>}
                       {isGm ? (
                         <>
+                          <button
+                            onClick={() => socket.emit("initiativeTurn", { tokenId: e.tokenId })}
+                            disabled={e.value === null}
+                            title="Make it this token's turn"
+                          >
+                            ▶
+                          </button>
                           <input
                             key={`${e.tokenId}iv${e.value}`} type="number" placeholder="-"
                             defaultValue={e.value ?? ""} style={{ width: 56 }}
@@ -2402,11 +2460,17 @@ export default function Game({ init }: { init: Init }) {
               )}
             </div>
 
-                        {/* Settings */}
+            {/* Character sheets */}
+            <div style={show("sheets")}>
+              <SheetsPanel api={sheets} isGm={isGm} members={members} />
+            </div>
+
+            {/* Settings */}
             <div style={show("settings")}>
               {isGm ? (
                 <div>
-                  <div style={{ fontWeight: 600 }}>Initiative dice</div>
+                  <EngineSettings api={sheets} isGm />
+                  <div style={{ fontWeight: 600, marginTop: 20 }}>Initiative dice</div>
                   <div style={{ fontSize: 12, color: "#777", marginTop: 2 }}>
                     The dice rolled for initiative, by the players and by the GM.
                   </div>
@@ -2456,7 +2520,7 @@ export default function Game({ init }: { init: Init }) {
                   </div>
                 </div>
               ) : (
-                <div style={{ color: "#777", fontSize: 13 }}>Nothing here yet.</div>
+                <EngineSettings api={sheets} isGm={false} />
               )}
             </div>
 
@@ -2637,7 +2701,9 @@ export default function Game({ init }: { init: Init }) {
                             <option key={s} value={s}>{s}x{s}</option>
                           ))}
                         </select>
-                        <select value={t.ownerId ?? ""} onChange={(e) => update(t.id, { ownerId: e.target.value || null })}>
+                        <SheetLinkSelect api={sheets} tokenId={t.id} sheetId={t.sheetId} />
+                          <select value={t.ownerId ?? ""} disabled={!!t.sheetId} title={t.sheetId ? "The owner comes from the character sheet" : undefined} onChange={(e) => update(t.id, { ownerId: e.target.value || null })}>
+
                           <option value="">GM (NPC / monster)</option>
                           {players.map((p) => (
                             <option key={p.id} value={p.id}>{p.name}</option>
@@ -2655,7 +2721,7 @@ export default function Game({ init }: { init: Init }) {
                         />
                         /
                         <input
-                          key={`${t.id}max${t.maxHp}`} type="number" defaultValue={t.maxHp} style={{ width: 55 }}
+                          key={`${t.id}max${t.maxHp}`} type="number" defaultValue={t.maxHp} disabled={!!t.sheetId} style={{ width: 55 }}
                           onBlur={(e) => {
                             const v = Number(e.target.value);
                             if (!Number.isNaN(v) && v !== t.maxHp) update(t.id, { maxHp: v });
@@ -2686,9 +2752,9 @@ export default function Game({ init }: { init: Init }) {
                             tokenFileRef.current?.click();
                           }}
                         >
-                          {t.image ? "Change image" : "Add image"}
+                          <img src="/add-image.png" alt={t.image ? "Change image" : "Add image"} title={t.image ? "Change image" : "Add image"} width={22} height={22} />
                         </button>
-                        {t.image && <button onClick={() => socket.emit("clearTokenImage", t.id)}>Remove image</button>}
+                        {t.image && <button onClick={() => socket.emit("clearTokenImage", t.id)} title="Remove image" aria-label="Remove image"><img src="/remove-image.png" alt="" width={22} height={22} /></button>}
                       </div>
                       {lookControls(t)}
                                             <div style={{ ...row, marginTop: 10 }}>
@@ -2698,11 +2764,11 @@ export default function Game({ init }: { init: Init }) {
                           </span>
                         ) : (
                           <button onClick={() => saveToLibrary(t)} title="Keep a copy to reuse on any map">
-                            Save to library
+                            <img src="/add-to-library.png" alt="Save to library" title="Save to library" width={22} height={22} />
                           </button>
                         )}
                         <button onClick={() => socket.emit("removeToken", t.id)} style={{ color: "#c0392b" }}>
-                          Delete token
+                          <TrashIcon title="Delete token" />
                         </button>
                       </div>
                       {libNote && <div style={{ fontSize: 12, color: "#1a5fb4", marginTop: 4 }}>{libNote}</div>}
@@ -2712,6 +2778,12 @@ export default function Game({ init }: { init: Init }) {
               </div>
             )}
 
+ {/* Library contents: the GM adds them, everybody searches them and adds them to a sheet */}
+            {hasSheets && (
+              <div style={show("library")}>
+                <LibraryContents api={sheets} isGm={isGm} collapsible={isGm} />
+              </div>
+            )}
             {/* GM: library of maps and saved tokens */}
             {isGm && (
               <div style={show("library")}>
@@ -2789,7 +2861,7 @@ export default function Game({ init }: { init: Init }) {
                             title={active ? "Open another map first" : "Delete this map"}
                             style={{ color: active ? undefined : "#c0392b" }}
                           >
-                            Delete
+                           <TrashIcon title="Delete map" />
                           </button>
                         </div>
                         <div style={{ fontSize: 11, color: "#777", marginTop: 2 }}>
@@ -2852,9 +2924,10 @@ export default function Game({ init }: { init: Init }) {
                       <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.label}</div>
                       <div style={{ fontSize: 11, color: "#777" }}>{s.size}x{s.size} · HP {s.maxHp}</div>
                     </div>
-                    <button onClick={() => addFromLibrary(s)}>Add to map</button>
+                    <button onClick={() => addFromLibrary(s)} title="Add to map" aria-label="Add to map" style={{ padding: "2px 6px", lineHeight: 0 }}><img src="/add-to-map.png" alt="" width={22} height={22} /></button>
+                    <button title="Duplicate (also copies its character sheet)" aria-label="Duplicate" onClick={() => socket.emit("libraryDuplicate", { id: s.id }, (r: { error?: string }) => r?.error && setUploadError(r.error))}>⧉</button>
                     <button onClick={() => socket.emit("libraryDelete", s.id)} style={{ color: "#c0392b" }}>
-                      Delete
+                      <TrashIcon title="Delete saved token" />
                     </button>
                   </div>
                 ))}

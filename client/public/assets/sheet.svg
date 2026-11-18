@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Placeholder icon for the Character sheets tab. Replace it with your own picture if you like. -->
+  <path d="M14 6h26l12 12v40H14z" fill="#fff" stroke="#111" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M40 6v12h12" fill="none" stroke="#111" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="26" cy="29" r="5" fill="#111"/>
+  <path d="M35 27h10M35 33h10" stroke="#111" stroke-width="4" stroke-linecap="round"/>
+  <path d="M20 44h24M20 52h16" stroke="#111" stroke-width="4" stroke-linecap="round"/>
+</svg>

@@ -1,3 +1,7 @@
+import { registerSheetHandlers, tokenHpToSheet, notifySheet } from "./sheetHandlers";
+ import { duplicateSavedToken } from "./sheetTokens";
+import { portraitOf, setPortrait, sheetsOf } from "./sheets";
+import { pullFromSheet } from "./sheetTokens";
 import express from "express";
 import { createServer } from "http";
 import { promises as fsp } from "fs";
@@ -118,7 +122,11 @@ function clean(raw: Partial<Token>, id: string, camp: Campaign): Token {
   const flip = raw.flip === true;
   const hidden = raw.hidden === true;
   const z = Math.round(Number(raw.z) || 0);
-  return { id, x, y, color, label, size, ownerId, hp, maxHp, image, rot, flip, hidden, z };
+  // A token can follow a character sheet (only a sheet of this table is accepted)
+  const sheetId = typeof raw.sheetId === "string" && camp.sheets?.[raw.sheetId] ? raw.sheetId : undefined;
+  const tok: Token = { id, x, y, color, label, size, ownerId, hp, maxHp, image, rot, flip, hidden, z, sheetId };
+  if (sheetId && raw.hp === undefined) pullFromSheet(camp, tok); // a new token starts with its sheet's HP and owner
+  return tok;
 }
 
 // Players do not see the HP of GM tokens (monsters)
@@ -145,6 +153,15 @@ function emitToken(camp: Campaign, event: string, t: Token) {
 
 // Layer number for a new token: above all others
 const nextZ = (camp: Campaign) => Object.values(camp.tokens).reduce((m, t) => Math.max(m, t.z ?? 0), -1) + 1;
+function addTokenTo(camp: Campaign, raw: Partial<Token>): Token | null {
+       const count = Object.keys(camp.tokens).length;
+       if (count >= MAX_TOKENS) return null;
+       const id = randomUUID();
+       const pos = 20 + (count % 10) * 30;
+       camp.tokens[id] = clean({ ...raw, x: pos, y: pos, z: nextZ(camp) }, id, camp);
+       emitToken(camp, "tokenAdded", camp.tokens[id]);
+       return camp.tokens[id];
+}
 
 function membersOf(camp: Campaign) {
   return [camp.gmId, ...camp.memberIds]
@@ -219,6 +236,7 @@ function syncLibrary(camp: Campaign, t: Token) {
   s.rot = t.rot;
   s.flip = t.flip;
   s.ownerId = t.ownerId;
+  s.sheetId = t.sheetId;
   save();
   io.to(gmRoom(camp)).emit("library", camp.library);
 }
@@ -233,6 +251,7 @@ function saveToLibrary(camp: Campaign, t: Token): boolean {
   camp.library.push({
     id: randomUUID(), label: t.label, color: t.color, size: t.size, maxHp: t.maxHp,
     image: t.image, rot: t.rot, flip: t.flip, ownerId: t.ownerId, savedAt: Date.now(), fromTokenId: t.id,
+    sheetId: t.sheetId,
   });
   save();
   io.to(gmRoom(camp)).emit("library", camp.library);
@@ -265,7 +284,7 @@ function broadcastScene(camp: Campaign) {
 
 const measureOf = (camp: Campaign): Measure => ({ ...DEFAULT_MEASURE, ...camp.measure });
 // The polygons of the open map
-const drawingsOf = (camp: Campaign) => (camp.map.drawings ??= []);
+const drawingsOf = (camp: Campaign): Drawing[] => (camp.map.drawings ??= []);
 
 // ---------- initiative ----------
 const initDie = (camp: Campaign) => (camp.initiativeDie === 6 || camp.initiativeDie === 10 ? camp.initiativeDie : 20);
@@ -276,13 +295,52 @@ function initOf(camp: Campaign) {
 }
 
 // Players do not get the entries of hidden tokens
+// Players do not get the entries of hidden tokens. Order, round, "now" and "next" are worked out here.
 function initiativeFor(camp: Campaign, role: Role) {
   const i = initOf(camp);
-  const entries =
-    role === "gm"
-      ? i.entries
-      : i.entries.filter((e) => camp.tokens[e.tokenId] && !camp.tokens[e.tokenId].hidden);
-  return { active: i.active, startedAt: i.startedAt, die: initDie(camp), entries };
+  const visible = (id: string) => role === "gm" || (!!camp.tokens[id] && !camp.tokens[id].hidden);
+  const entries = role === "gm" ? i.entries : i.entries.filter((e) => visible(e.tokenId));
+  const full = turnOrder(camp); // everyone who has a value, highest first
+  const cur = i.currentId && full.includes(i.currentId) ? i.currentId : null;
+  // The next token to act that this role can see (a player skips hidden ones)
+  let next: string | null = null;
+  const start = cur ? full.indexOf(cur) : -1;
+  for (let k = 1; k <= full.length; k++) {
+    const id = full[(start + k) % full.length];
+    if (id !== cur && visible(id)) {
+      next = id;
+      break;
+    }
+  }
+  return {
+    active: i.active, startedAt: i.startedAt, die: initDie(camp), round: i.round ?? 1,
+    current: cur && visible(cur) ? cur : null, next, order: full.filter(visible), entries,
+  };
+}
+
+// The turn order: highest value first. Tokens without a value take no turns. Ties: name, then id.
+function turnOrder(camp: Campaign): string[] {
+  return initOf(camp)
+    .entries.filter((e) => e.value !== null && camp.tokens[e.tokenId])
+    .sort(
+      (a, b) =>
+        (b.value as number) - (a.value as number) ||
+        camp.tokens[a.tokenId].label.localeCompare(camp.tokens[b.tokenId].label) ||
+        a.tokenId.localeCompare(b.tokenId)
+    )
+    .map((e) => e.tokenId);
+}
+
+// Take a token out of the initiative. If it was its turn, the turn steps back one,
+// so "Next turn" carries on with the token that came after it.
+function dropFromInitiative(camp: Campaign, id: string) {
+  const init = initOf(camp);
+  if (init.currentId === id) {
+    const order = turnOrder(camp);
+    const i = order.indexOf(id);
+    init.currentId = i > 0 ? order[i - 1] : null;
+  }
+  init.entries = init.entries.filter((e) => e.tokenId !== id);
 }
 
 function sendInitiative(camp: Campaign) {
@@ -317,6 +375,7 @@ function gcAssets(camp: Campaign) {
     for (const t of Object.values(m.tokens)) if (t.image) used.add(t.image);
   }
   for (const s of camp.library) if (s.image) used.add(s.image);
+  for (const sh of Object.values(camp.sheets ?? {})) { const u = portraitOf(camp, sh); if (u) used.add(u); }
   for (const [key, a] of Object.entries(camp.assets)) {
     if (used.has(assetUrl(camp, a.file))) continue;
     delete camp.assets[key];
@@ -565,7 +624,7 @@ app.post("/api/upload", express.raw({ type: () => true, limit: "6mb" }), async (
     if (!Buffer.isBuffer(body) || body.length === 0) return void res.status(400).json({ error: "Empty upload" });
 
     const kind = String(req.query.kind);
-    if (kind !== "map" && kind !== "token" && kind !== "thumb") {
+   if (kind !== "map" && kind !== "token" && kind !== "thumb" && kind !== "sheet") {
       return void res.status(400).json({ error: "Unknown upload type" });
     }
     const ext = sniff(body);
@@ -575,6 +634,8 @@ app.post("/api/upload", express.raw({ type: () => true, limit: "6mb" }), async (
 
     const tok = kind === "token" ? camp.tokens[String(req.query.tokenId)] : undefined;
     if (kind === "token" && !tok) return void res.status(404).json({ error: "Token not found" });
+    const sheetT = kind === "sheet" ? sheetsOf(camp)[String(req.query.sheetId)] : undefined;
+     if (kind === "sheet" && !sheetT) return void res.status(404).json({ error: "Sheet not found" });
     // Map pictures and previews can be set for any map (default: the open one)
     const mapId = req.query.mapId === undefined ? camp.activeMapId : String(req.query.mapId);
     const target = kind === "map" || kind === "thumb" ? camp.maps[mapId] : undefined;
@@ -582,7 +643,7 @@ app.post("/api/upload", express.raw({ type: () => true, limit: "6mb" }), async (
 
     // Storage limit of the GM's tier (the image being replaced does not count)
     const quotaMb = tierSetting(acc).storageMb;
-    const replacedUrl = kind === "map" ? target?.image : kind === "thumb" ? target?.thumb : tok?.image;
+    const replacedUrl = kind === "map" ? target?.image : kind === "thumb" ? target?.thumb : kind === "sheet" && sheetT ? portraitOf(camp, sheetT) : tok?.image;
     const used = Object.values(camp.assets).reduce(
       (sum, a) => sum + (replacedUrl === assetUrl(camp, a.file) ? 0 : a.size),
       0
@@ -606,7 +667,10 @@ app.post("/api/upload", express.raw({ type: () => true, limit: "6mb" }), async (
       if (target.id === camp.activeMapId) io.to(everyone(camp)).emit("map", mapInfo(camp));
     } else if (kind === "thumb" && target) {
       target.thumb = url;
-    } else if (tok) {
+    } else if (kind === "sheet" && sheetT) {
+       setPortrait(camp, sheetT, url);
+       notifySheet(camp, sheetT.id);
+     } else if (tok) {
       tok.image = url;
       syncLibrary(camp, tok);
       emitToken(camp, "tokenUpdated", tok);
@@ -908,7 +972,7 @@ io.on("connection", (socket) => {
     const hasPos = typeof p.x === "number" && typeof p.y === "number";
     camp.tokens[id] = clean(
       {
-        label: s.label, color: s.color, size: s.size, maxHp: s.maxHp, hp: s.maxHp,
+        label: s.label, color: s.color, size: s.size, maxHp: s.maxHp, hp: s.sheetId ? undefined : s.maxHp, sheetId: s.sheetId,
         image: s.image, rot: s.rot, flip: s.flip, ownerId: s.ownerId ?? null,
         x: hasPos ? p.x : pos, y: hasPos ? p.y : pos, z: nextZ(camp),
       },
@@ -917,7 +981,16 @@ io.on("connection", (socket) => {
     save();
     emitToken(camp, "tokenAdded", camp.tokens[id]);
   });
-
+// GM: copy a saved token (its character sheet is copied too)
+     socket.on("libraryDuplicate", (p: { id?: string }, cb?: Cb) => {
+       if (!isGm) return;
+       const r = duplicateSavedToken(camp, p?.id, MAX_LIBRARY);
+       if ("error" in r) return void cb?.({ error: r.error });
+       save();
+       if (r.sheet) notifySheet(camp, r.sheet.id);
+       io.to(gmRoom(camp)).emit("library", camp.library);
+       cb?.({ ok: true });
+     });
   socket.on("libraryDelete", (id: string) => {
     if (!isGm) return;
     camp.library = camp.library.filter((s) => s.id !== id);
@@ -962,6 +1035,8 @@ io.on("connection", (socket) => {
       cur.id, camp
     );
     camp.tokens[cur.id] = next;
+    if (next.sheetId) tokenHpToSheet(camp, next, next.hp, { id: acc.id, isGm: true }); // a linked token's HP goes to its sheet
+
     syncLibrary(camp, next);
     save();
     if (!wasHidden && next.hidden) {
@@ -1023,9 +1098,8 @@ io.on("connection", (socket) => {
 
   socket.on("removeToken", (id: string) => {
     if (!isGm || !camp.tokens[id]) return;
+    dropFromInitiative(camp, id); // before the token is gone, so the turn can step back
     delete camp.tokens[id];
-    const init = initOf(camp);
-    init.entries = init.entries.filter((e) => e.tokenId !== id);
     gcAssets(camp);
     io.to(everyone(camp)).emit("tokenRemoved", id);
     sendInitiative(camp);
@@ -1036,6 +1110,7 @@ io.on("connection", (socket) => {
     const t = camp.tokens[id];
     if (!t || (!isGm && (t.ownerId !== acc.id || t.hidden))) return;
     t.hp = clamp(Math.round(Number(hp) || 0), 0, t.maxHp);
+     if (t.sheetId) tokenHpToSheet(camp, t, t.hp, { id: acc.id, isGm });
     save();
     emitToken(camp, "tokenUpdated", t);
   });
@@ -1133,21 +1208,24 @@ io.on("connection", (socket) => {
     const init = initOf(camp);
     init.active = true;
     init.startedAt = Date.now();
+    init.round = 1;
+    init.currentId = null;
     init.entries = Object.values(camp.tokens).map((t) => ({ tokenId: t.id, value: null }));
     save();
     sendInitiative(camp);
   });
 
-  // GM: end. The list is cleared.
+   // GM: end. The list, the round and the turn are cleared.
   socket.on("initiativeEnd", () => {
     if (!isGm) return;
     const init = initOf(camp);
     init.active = false;
     init.entries = [];
+    init.round = 1;
+    init.currentId = null;
     save();
     sendInitiative(camp);
   });
-
   // GM: type a value by hand (null = no value yet)
   socket.on("initiativeSet", (p: { tokenId?: string; value?: number | null }) => {
     if (!isGm || !p) return;
@@ -1174,10 +1252,9 @@ io.on("connection", (socket) => {
     sendInitiative(camp);
   });
 
-  socket.on("initiativeRemove", (p: { tokenId?: string }) => {
-    if (!isGm || !p) return;
-    const init = initOf(camp);
-    init.entries = init.entries.filter((e) => e.tokenId !== p.tokenId);
+ socket.on("initiativeRemove", (p: { tokenId?: string }) => {
+    if (!isGm || typeof p?.tokenId !== "string") return;
+    dropFromInitiative(camp, p.tokenId);
     save();
     sendInitiative(camp);
   });
@@ -1203,6 +1280,53 @@ io.on("connection", (socket) => {
     });
     sendInitiative(camp);
   });
+
+    // GM: next turn. The first press starts the turns; after the last token the round goes up by one.
+  socket.on("initiativeNext", () => {
+    const init = initOf(camp);
+    if (!isGm || !init.active) return;
+    const order = turnOrder(camp);
+    if (order.length === 0) return;
+    const i = init.currentId ? order.indexOf(init.currentId) : -1;
+    if (i < 0) {
+      init.currentId = order[0]; // turns start (or the current token has no value any more)
+    } else if (i + 1 >= order.length) {
+      init.currentId = order[0];
+      init.round = (init.round ?? 1) + 1;
+    } else {
+      init.currentId = order[i + 1];
+    }
+    save();
+    sendInitiative(camp);
+  });
+
+  // GM: one turn back (also into the previous round)
+  socket.on("initiativePrev", () => {
+    const init = initOf(camp);
+    if (!isGm || !init.active || !init.currentId) return;
+    const order = turnOrder(camp);
+    const i = order.indexOf(init.currentId);
+    if (i < 0) return;
+    if (i > 0) {
+      init.currentId = order[i - 1];
+    } else if ((init.round ?? 1) > 1) {
+      init.round = (init.round ?? 1) - 1;
+      init.currentId = order[order.length - 1];
+    } else {
+      return; // already the very first turn
+    }
+    save();
+    sendInitiative(camp);
+  });
+
+  // GM: make it a token's turn
+  socket.on("initiativeTurn", (p: { tokenId?: string }) => {
+    const init = initOf(camp);
+    if (!isGm || !init.active || typeof p?.tokenId !== "string" || !turnOrder(camp).includes(p.tokenId)) return;
+    init.currentId = p.tokenId;
+    save();
+    sendInitiative(camp);
+  });
   // GM: draw a polygon on the open map
   socket.on("drawingAdd", (p: { points?: unknown; stroke?: unknown; fill?: unknown }) => {
     if (!isGm || !p || !Array.isArray(p.points)) return;
@@ -1214,7 +1338,7 @@ io.on("connection", (socket) => {
       const x = Number(raw[0]);
       const y = Number(raw[1]);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-      pts.push([Math.round(clamp(x, 0, camp.map.w) * 10) / 10, Math.round(clamp(y, 0, camp.map.h) * 10) / 10]);
+            pts.push([Math.round(clamp(x, -camp.map.w, camp.map.w * 2) * 10) / 10, Math.round(clamp(y, -camp.map.h, camp.map.h * 2) * 10) / 10]);
     }
     if (pts.length < 3) return;
     const color = (v: unknown) => (typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v) ? v : null);
@@ -1230,7 +1354,7 @@ io.on("connection", (socket) => {
     // GM: move a polygon (the same shape in a new place)
   socket.on("drawingMove", (p: { id?: string; points?: unknown }) => {
     if (!isGm || typeof p?.id !== "string" || !Array.isArray(p.points)) return;
-    const d = drawingsOf(camp).find((x) => x.id === p.id);
+    const d = drawingsOf(camp).find((x: Drawing) => x.id === p.id);
     if (!d || p.points.length !== d.points.length) return;
     const pts: [number, number][] = [];
     for (const raw of p.points) {
@@ -1249,7 +1373,7 @@ io.on("connection", (socket) => {
   socket.on("drawingDelete", (p: { id?: string }) => {
     if (!isGm || typeof p?.id !== "string") return;
     const list = drawingsOf(camp);
-    const i = list.findIndex((d) => d.id === p.id);
+    const i = list.findIndex((d: Drawing) => d.id === p.id);
     if (i < 0) return;
     list.splice(i, 1);
     save();
@@ -1292,6 +1416,12 @@ io.on("connection", (socket) => {
       name: acc.name,
       gm: isGm,
     });
+  });
+  registerSheetHandlers(socket, {
+    gcAssets: () => gcAssets(camp), addToken: (raw) => addTokenTo(camp, raw),
+    camp, acc, isGm,
+    postRoll: (to, roll) => postMsg(camp, acc, { to, kind: "roll", roll }),
+    tokenUpdated: (t) => { syncLibrary(camp, t); emitToken(camp, "tokenUpdated", t); },
   });
   // GM: clear the chat for everyone
   socket.on("clearChat", () => {

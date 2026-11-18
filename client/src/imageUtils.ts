@@ -67,7 +67,7 @@ export async function prepareToken(file: File) {
 
 // Returns an error message, or null when the upload worked
 export async function upload(
-  kind: "map" | "token" | "thumb",
+  kind: "map" | "token" | "thumb" | "sheet",
   blob: Blob,
   params: Record<string, string | number>
 ): Promise<string | null> {

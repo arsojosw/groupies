@@ -25,7 +25,7 @@ function RollText({ r }: { r: Roll }) {
   ));
   return (
     <>
-      rolled {r.formula}: [{dice}] = <b>{r.total}</b>
+      rolled {r.label ? <>{r.label} ({r.formula})</> : r.formula}: [{dice}] = <b>{r.total}</b>
     </>
   );
 }
