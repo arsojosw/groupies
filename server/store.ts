@@ -1,7 +1,7 @@
 import { promises as fs } from "fs";
 import path from "path";
 import { randomBytes, createHash, scrypt, timingSafeEqual, randomUUID } from "crypto";
-
+import type { Values } from "./engine/types";
 export type Role = "gm" | "player" | "admin";
 export type Tier = "free" | "basic" | "pro" | "master";
 export const TIERS: Tier[] = ["free", "basic", "pro", "master"];
@@ -25,8 +25,18 @@ export type Token = {
   id: string; x: number; y: number; color: string; label: string;
   size: number; ownerId: string | null; hp: number; maxHp: number; image?: string;
   rot?: number; flip?: boolean; hidden?: boolean; z?: number;
+  sheetId?: string; // the character sheet this token follows (its HP and owner)
 };
-export type Roll = { formula: string; rolls: number[]; sides: number; total: number; keep?: boolean[] };
+// One entry of the Library Contents. `list` is the sheet list it fits (traits, items...); values are one row of that list.
+  export type ContentEntry = {
+    id: string; engine: string; list: string; name: string;
+    values: Record<string, string | number | boolean>; createdAt: number; updatedAt: number;
+  };
+export type Roll = {
+    formula: string; rolls: number[]; sides: number; total: number; keep?: boolean[];
+    label?: string; // set by character sheet rolls, e.g. "Mira: Stealth"
+    mod?: number; // the flat number added to the dice
+  };
 export type Msg = {
   id: string; ts: number; fromId: string; fromName: string;
   to: string[] | null; kind: "text" | "roll" | "action"; text?: string; roll?: Roll;
@@ -36,10 +46,21 @@ export type Invite = {
   usedBy?: { id: string; name: string; ts: number }[];
 };
 export type Asset = { file: string; size: number };
+// A character sheet. Only base values are saved; derived numbers (modifiers, AC...) are always recalculated.
+export type Sheet = {
+  id: string; engine: string; // the game engine it was made for, for example "dnd5e"
+  ownerId: string | null; // the player who plays it; null = the GM (an NPC or monster)
+  values: Values;
+  locked?: string[]; // field or list ids a player cannot change; "*" = everything
+  createdAt: number; updatedAt: number;
+};
 
 export type InitEntry = { tokenId: string; value: number | null };
-export type Initiative = { active: boolean; startedAt: number; entries: InitEntry[] };
-
+export type Initiative = {
+  active: boolean; startedAt: number; entries: InitEntry[];
+  round?: number; // the round counter, starts at 1
+  currentId?: string | null; // the token whose turn it is
+};
 // A polygon drawn on a map. A border or fill of null means transparent (never both).
 export type Drawing = { id: string; points: [number, number][]; stroke: string | null; fill: string | null };
 
@@ -48,6 +69,7 @@ export type SceneMap = {
   id: string; name: string; image?: string; thumb?: string; w: number; h: number;
   tokens: Record<string, Token>; createdAt: number;
   initiative?: Initiative; // the initiative tracker of this map
+    drawings?: Drawing[]; // polygons drawn on this map
 };
 
 // A token kept in the GM's library. It can be placed on any map.
@@ -55,6 +77,7 @@ export type SavedToken = {
   id: string; label: string; color: string; size: number; maxHp: number;
   image?: string; rot?: number; flip?: boolean; ownerId?: string | null; savedAt: number;
   fromTokenId?: string; // the map token this entry was made from and stays in step with
+    sheetId?: string; // the character sheet the token follows (ignored when added to a map if the sheet is gone)
 };
 
 
@@ -68,7 +91,9 @@ export type Campaign = {
     maps: Record<string, SceneMap>; activeMapId: string; library: SavedToken[];
   initiativeDie?: number; // dice for initiative: 6, 10 or 20
   measure?: Measure; // ruler settings
-  drawings?: Drawing[]; // polygons drawn on this map
+    engine?: string; // game engine of this table: "default" (tokens only) or "dnd5e"
+  sheets?: Record<string, Sheet>; // character sheets, kept for the whole campaign (not per map)
+  content?: ContentEntry[]; // Library Contents: traits, features, items, spells... typed by the GM
   readonly map: SceneMap;
   readonly tokens: Record<string, Token>;
 };
@@ -134,6 +159,8 @@ export async function loadDb() {
     delete old.tokens;
     c.library ??= [];
     c.assets ??= {};
+        c.sheets ??= {};
+    c.engine ??= "default";
     bindCampaign(c);
   }
 
