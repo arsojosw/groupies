@@ -7,6 +7,7 @@ export type Token = {
   id: string; x: number; y: number; color: string; label: string;
   size: number; ownerId: string | null; hp?: number; maxHp?: number; image?: string;
   rot?: number; flip?: boolean; hidden?: boolean; z?: number;
+  sheetId?: string;
 };
 export type MapInfo = { id?: string; name?: string; image?: string; w: number; h: number };
 export type MapSummary = { id: string; name: string; w: number; h: number; image?: string; thumb?: string };
@@ -17,7 +18,8 @@ export type SavedToken = {
 };
 export type TierInfo = { tier: Tier; maxMaps: number; mapCount: number; storageMb: number; usedBytes: number };
 export type MapsPayload = { activeMapId: string; maps: MapSummary[]; tier: TierInfo };
-export type Roll = { formula: string; rolls: number[]; sides: number; total: number; keep?: boolean[] };
+export type Roll = { formula: string; rolls: number[]; sides: number; total: number; keep?: boolean[]; label?: string;
+  mod?: number; };
 export type Msg = {
   id: string; ts: number; fromId: string; fromName: string;
   to: string[] | null; kind: "text" | "roll" | "action"; text?: string; roll?: Roll;
@@ -49,5 +51,11 @@ export type AdminInit = {
 };
 export type Locked = { role: Role; campaign: string };
 export type InitEntry = { tokenId: string; value: number | null };
-export type InitiativeState = { active: boolean; startedAt: number; die: number; entries: InitEntry[] };
+export type InitiativeState = {
+  active: boolean; startedAt: number; die: number; round: number;
+  current: string | null; // the token whose turn it is (players do not get a hidden one)
+  next: string | null; // the next token to act
+  order: string[]; // token ids with a value, highest first
+  entries: InitEntry[];
+};
 export type Measure = { ftPerSquare: number; melee: number; veryClose: number; close: number; far: number };
