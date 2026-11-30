@@ -23,7 +23,7 @@ export type ContentEntry = {
   id: string; list: string; name: string; values: Record<string, string | number | boolean>;
   createdAt: number; updatedAt: number;
 };
-export type SheetsHello = EngineInfo & { sheets: SheetView[]; content?: ContentEntry[] };
+export type SheetsHello = EngineInfo & { sheets: SheetView[]; content?: ContentEntry[]; isGm?: boolean };
 
 export type SheetChange =
   | { set: string; value: unknown }

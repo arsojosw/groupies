@@ -209,21 +209,21 @@ export function summaryOf(rs: Ruleset, values: Values, derived: Record<string, n
 }
 
 // Numbers with a "maxFormula" (current HP, used slots...) can never go above it
-export function finalize(rs: Ruleset, values: Values): Values {
+export function finalize(rs: Ruleset, values: Values, first?: string): Values {
   const out: Values = { ...values };
-  const { ref } = scopeOf(rs, out);
-  const limit = (fields: FieldDef[], target: Record<string, unknown>, refFn: RefFn) => {
-    for (const f of fields) {
-      if (f.type !== "number" || !f.maxFormula) continue;
-      try {
-        const m = evalFormula(f.maxFormula, refFn);
-        if (typeof target[f.id] === "number" && (target[f.id] as number) > m) target[f.id] = Math.max(f.min ?? -Infinity, m);
-      } catch {
-        /* a bad limit never blocks saving */
-      }
+  // the field the player just changed is cut first, so the others keep their values
+  const order = first ? [...rs.fields.filter((f) => f.id === first), ...rs.fields.filter((f) => f.id !== first)] : rs.fields;
+  for (const f of order) {
+    if (f.type !== "number" || !f.maxFormula) continue;
+    try {
+      const { ref } = scopeOf(rs, out); // fresh each time: an earlier cut can change a later limit
+      const m = evalFormula(f.maxFormula, ref);
+      const cur = out[f.id];
+      if (typeof cur === "number" && cur > m) out[f.id] = Math.max(f.min ?? -Infinity, m);
+    } catch {
+      /* a bad limit never blocks saving */
     }
-  };
-  limit(rs.fields, out as Record<string, unknown>, ref);
+  }
   return out;
 }
 
@@ -256,7 +256,7 @@ export function applyChange(rs: Ruleset, current: Values, change: Change): Value
   const def = ix.fields.get(change.set);
   if (!def) throw new Error(`Unknown field ${change.set}`);
   next[def.id] = cleanField(def, change.value, current[def.id]);
-  return finalize(rs, next);
+  return finalize(rs, next, def.id);
 }
 
 // ---------- rolls ----------
@@ -332,19 +332,22 @@ export function validateRuleset(rs: Ruleset): string[] {
     const cols = new Set(l.columns.map((c) => c.id));
     for (const t of l.totals ?? []) checkFormula(`total ${t.id}`, t.sum, cols);
     for (const r of l.rolls ?? []) if (!cols.has(r.field)) bad.push(`list ${l.id} roll ${r.id}: no column ${r.field}`);
+    if (l.consumable && !(cols.has(l.consumable.flag) && cols.has(l.consumable.qty))) bad.push(`list ${l.id}: consumable needs two columns that exist`);
     if (l.titleField && !cols.has(l.titleField)) bad.push(`list ${l.id}: titleField is not a column`);
   }
   for (const r of rs.rolls) checkFormula(`roll ${r.id}`, r.formula);
 
   const walk = (n: LayoutNode, where: string) => {
     if (n.kind === "group" && n.badge && !known(n.badge)) bad.push(`${where}: badge uses unknown ${n.badge}`);
+    if ((n.kind === "group" || n.kind === "grid") && n.showIf && !known(n.showIf)) bad.push(`${where}: showIf uses unknown ${n.showIf}`);
     if (n.kind === "group" || n.kind === "columns" || n.kind === "stack") n.items.forEach((x) => walk(x, where));
     else if (n.kind === "grid") n.fields.forEach((id) => known(id) || bad.push(`${where}: grid uses unknown ${id}`));
     else if (n.kind === "statrow") {
       (n.inputs ?? []).forEach((id) => ix.fields.has(id) || bad.push(`${where}: statrow input ${id} is not a stored field`));
       if (n.value && !known(n.value)) bad.push(`${where}: statrow value ${n.value} unknown`);
       if (n.roll && !ix.rolls.has(n.roll)) bad.push(`${where}: statrow roll ${n.roll} unknown`);
-    } else if (n.kind === "list") ix.lists.has(n.id) || bad.push(`${where}: unknown list ${n.id}`);
+    } else if (n.kind === "import") { if (n.formats.length === 0) bad.push(`${where}: import needs at least one format`); }
+    else if (n.kind === "list") ix.lists.has(n.id) || bad.push(`${where}: unknown list ${n.id}`);
   };
   for (const t of rs.tabs) t.items.forEach((n) => walk(n, `tab ${t.id}`));
 

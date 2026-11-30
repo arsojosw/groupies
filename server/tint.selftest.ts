@@ -1,0 +1,36 @@
+// npx tsx tint.selftest.ts
+import { registerFxHandlers } from "./fxHandlers";
+import { registerWeatherHandlers } from "./weatherHandlers";
+let pass = 0;
+const ok = (c: unknown, m: string) => { if (!c) { console.error("FAIL", m); process.exit(1); } pass++; console.log("  ok  ", m); };
+let paid = false;
+const camp: any = { map: { w: 1000, h: 800, drawings: [] }, tokens: {} };
+const sent: [string, any][] = [];
+const mk = (isGm: boolean) => {
+  const h: Record<string, (...a: any[]) => void> = {};
+  const sock = { on: (e: string, cb: any) => { h[e] = cb; } };
+  registerFxHandlers(sock, { camp, isGm, accId: isGm ? "gm" : "p1", save: () => {}, toMap: (e, p) => sent.push([e, p]), paid: () => paid });
+  registerWeatherHandlers(sock, { camp, isGm, save: () => {}, broadcast: (e, p) => sent.push([e, p]), paid: () => paid });
+  return (e: string, p?: unknown) => { let r: any; if (p === undefined) h[e]((x: unknown) => (r = x)); else h[e](p, (x: unknown) => (r = x)); return r; };
+};
+const gm = mk(true), pl = mk(false);
+ok(gm("setWeather", { kind: "fog", level: 2, tint: "#33FF66" }).error, "free GM: no weather tint");
+ok(gm("setWeather", { kind: "fog", level: 2 }).ok && !camp.map.weather.tint, "free GM: weather without tint is fine");
+ok(gm("weatherHello").canTint === false, "free GM is told tints are locked");
+ok(gm("emitterAdd", { kind: "torch", x: 10, y: 10, tint: "#00ff00" }).error, "free GM: no effect tint");
+paid = true;
+ok(gm("setWeather", { kind: "fog", level: 2, tint: "#33FF66" }).ok && camp.map.weather.tint === "#33ff66" && sent.at(-1)![1].tint === "#33ff66", "paid GM tints the weather, everyone gets it");
+ok(gm("weatherHello").canTint === true && pl("weatherHello").canTint === false && pl("weatherHello").tint === "#33ff66", "players see the tint, cannot set it");
+ok(gm("setWeather", { kind: "none", level: 2, tint: "#ff0000" }).ok && camp.map.weather === undefined, "no weather, no tint");
+const r = gm("emitterAdd", { kind: "smoke", x: 10, y: 10, tint: "#00FF00" });
+ok(r.ok && camp.map.emitters[0].tint === "#00ff00", "paid GM places a tinted effect");
+ok(gm("emitterTint", { id: r.id, tint: "#123456" }).ok && camp.map.emitters[0].tint === "#123456" && sent.at(-1)![0] === "emitterUpdated", "paid GM recolours an effect");
+ok(gm("emitterTint", { id: r.id, tint: null }).ok && !camp.map.emitters[0].tint, "back to the normal colours");
+ok(pl("emitterTint", { id: r.id, tint: "#ffffff" }).error, "players cannot");
+gm("emitterTint", { id: r.id, tint: "#abcdef" });
+gm("setWeather", { kind: "rain", level: 1, tint: "#abcdef" });
+paid = false;
+ok(!gm("fxHello").emitters[0].tint && camp.map.emitters[0].tint === "#abcdef", "after leaving the paid tiers the colour is not shown (kept in case they come back)");
+ok(!pl("weatherHello").tint, "same for the weather");
+ok(gm("emitterTint", { id: r.id, tint: "#ffffff" }).error, "and cannot be changed");
+console.log(`\n${pass} checks passed`);

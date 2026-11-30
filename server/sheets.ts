@@ -4,7 +4,7 @@ import type { Campaign, Sheet } from "./store";
 import { ENGINES, isEngineId, rulesetFor, type EngineId } from "./rulesets";
 import { applyChange, boundValue, computeDerived, defaultValues, resolveRoll, sanitizeValues, summaryOf } from "./engine/sheet";
 import { rollPlan, type Rolled } from "./engine/dice";
-import type { Change, Ruleset, Values } from "./engine/types";
+import type { Change, Row, Ruleset, Values } from "./engine/types";
 
 export const MAX_SHEETS = 100; // per campaign
 export const MAX_SHEET_BYTES = 256 * 1024; // one sheet, as saved
@@ -211,6 +211,50 @@ export function rollFromSheet(
   } catch (e) {
     return { error: (e as Error).message };
   }
+}
+
+// Several changes in one go (an import). Each one goes through changeSheet, so locks and limits apply to every one.
+export const MAX_BATCH = 400;
+export function changeMany(camp: Campaign, sheet: Sheet, raw: unknown, actor: Actor): Result<{ applied: number; failed: string[] }> {
+  if (!Array.isArray(raw) || raw.length === 0) return { error: "Nothing to change" };
+  if (raw.length > MAX_BATCH) return { error: `At most ${MAX_BATCH} changes at once` };
+  let applied = 0;
+  const failed: string[] = [];
+  for (const c of raw) {
+    const r = changeSheet(camp, sheet, c, actor);
+    if ("error" in r) {
+      const what = isObj(c) ? String(c.set ?? c.list ?? "?") : "?";
+      if (failed.length < 8) failed.push(`${what}: ${r.error}`);
+    } else applied++;
+  }
+  return { ok: true, applied, failed };
+}
+
+// ---------- using up an item (potion, scroll, ammo...) ----------
+// Takes 1 from the row's number; at 0 the row is removed. Returns the line for the chat.
+export function useRow(camp: Campaign, sheet: Sheet, raw: unknown, actor: Actor, fallbackName?: string): Result<{ text: string; removed: boolean }> {
+  if (!canView(camp, sheet, actor)) return { error: "You cannot use this" };
+  const rs = rulesetFor(sheet.engine);
+  if (!rs) return { error: "This sheet's game engine is not available" };
+  if (!isObj(raw) || typeof raw.list !== "string" || typeof raw.row !== "string") return { error: "Unknown item" };
+  const ld = rs.lists.find((l) => l.id === raw.list);
+  const c = ld?.consumable;
+  if (!ld || !c) return { error: "This cannot be used up" };
+  const values = sanitizeValues(rs, sheet.values);
+  const row = ((values[ld.id] as Row[]) ?? []).find((r) => r.id === raw.row);
+  if (!row) return { error: "That item no longer exists" };
+  if (row[c.flag] !== true) return { error: "That item is not consumable" };
+  const qty = Math.floor(Number(row[c.qty]) || 0);
+  if (qty < 1) return { error: "None left" };
+  const change: Change =
+    qty > 1 ? { list: ld.id, row: row.id, set: c.qty, value: qty - 1 } : { list: ld.id, row: row.id, remove: true };
+  const r = changeSheet(camp, sheet, change, actor); // the GM's locks apply here too
+  if ("error" in r) return r;
+  const item = String(row[ld.titleField ?? "name"] ?? "").trim() || "an item";
+  const who = String(boundValue(rs, values, computeDerived(rs, values).derived, "name") ?? "").trim();
+  const left = qty - 1;
+  const text = `${who || fallbackName || "Someone"} used ${item}${left > 0 ? ` (${left} left)` : " (the last one)"}`;
+  return { ok: true, text, removed: left === 0 };
 }
 
 // ---------- portrait (the picture is uploaded by the GM; the server stores its address) ----------

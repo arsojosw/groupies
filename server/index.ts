@@ -1,7 +1,14 @@
 import { registerSheetHandlers, tokenHpToSheet, notifySheet } from "./sheetHandlers";
- import { duplicateSavedToken } from "./sheetTokens";
+import { registerCastHandlers } from "./castSpell";
+import { registerGroupRollHandlers } from "./groupRoll";
+import { registerWeatherHandlers } from "./weatherHandlers";
+import { registerScaleHandlers } from "./scaleHandlers";
+import { registerFxHandlers, drawingFxOf, FADE_MS } from "./fxHandlers";
+import { registerThemeHandlers } from "./themeHandlers";
+import { registerNotesHandlers } from "./notesHandlers";
+import { duplicateSavedToken } from "./sheetTokens";
 import { portraitOf, setPortrait, sheetsOf } from "./sheets";
-import { pullFromSheet } from "./sheetTokens";
+import { pullFromSheet, createSheetForToken } from "./sheetTokens";
 import express from "express";
 import { createServer } from "http";
 import { promises as fsp } from "fs";
@@ -46,6 +53,57 @@ const gmRoom = (c: Campaign) => `gm:${c.id}`;
 const playerRoom = (c: Campaign) => `pl:${c.id}`;
 const acctRoom = (id: string) => `acct:${id}`;
 const everyone = (c: Campaign) => [gmRoom(c), playerRoom(c)];
+
+// ---------- two maps: the one the GM has open (activeMapId) and the one the players are on (playerMapId) ----------
+// The GM's socket works on the campaign itself (camp.map = the GM's map). A player's socket works on a view of it
+// in which camp.map / camp.tokens are the players' map. Everything about a map is sent only to whoever is on it.
+const playerMapIdOf = (c: Campaign): string => {
+  const id = (c as { playerMapId?: string }).playerMapId;
+  return id && c.maps[id] ? id : c.activeMapId;
+};
+const views = new WeakMap<Campaign, Campaign>();
+function playerView(c: Campaign): Campaign {
+  let v = views.get(c);
+  if (!v) {
+    v = new Proxy(c, {
+      get(target, prop) {
+        if (prop === "map") return target.maps[playerMapIdOf(target)];
+        if (prop === "tokens") return target.maps[playerMapIdOf(target)].tokens;
+        if (prop === "__base") return target;
+        return Reflect.get(target, prop, target);
+      },
+      set(target, prop, value) {
+        return Reflect.set(target, prop, value, target);
+      },
+    });
+    views.set(c, v);
+  }
+  return v;
+}
+const baseOf = (c: Campaign): Campaign => (c as unknown as { __base?: Campaign }).__base ?? c;
+// The rooms that see the map with this id ("nobody" when no one is on it)
+function roomsOfMap(c: Campaign, mapId: string, who: "all" | "gm" | "players" = "all"): string[] {
+  const b = baseOf(c);
+  const r: string[] = [];
+  if (who !== "players" && mapId === b.activeMapId) r.push(gmRoom(b));
+  if (who !== "gm" && mapId === playerMapIdOf(b)) r.push(playerRoom(b));
+  return r.length ? r : ["nobody"];
+}
+// The rooms that see camp.map (the map this socket works on)
+const mapRooms = (c: Campaign, who: "all" | "gm" | "players" = "all") => roomsOfMap(c, c.map.id, who);
+// A token changed somewhere: tell whoever is on its map
+function emitTokenAnywhere(c: Campaign, event: string, t: Token) {
+  const b = baseOf(c);
+  const m = Object.values(b.maps).find((x) => x.tokens[t.id] === t);
+  if (!m) return;
+  io.to(roomsOfMap(b, m.id, "gm")).emit(event, t);
+  if (!t.hidden) io.to(roomsOfMap(b, m.id, "players")).emit(event, forPlayers(t));
+}
+// The picture / size of a map changed: whoever is on it gets the new map info
+function mapInfoTo(c: Campaign, m: SceneMap) {
+  const r = roomsOfMap(c, m.id).filter((x) => x !== "nobody");
+  if (r.length) io.to(r).emit("map", mapInfo({ map: m } as unknown as Campaign));
+}
 const assetUrl = (c: Campaign, file: string) => `/uploads/${c.id}/${file}`;
 const cleanName = (v: unknown, fallback: string) => String(v ?? "").trim().slice(0, 40) || fallback;
 
@@ -121,10 +179,11 @@ function clean(raw: Partial<Token>, id: string, camp: Campaign): Token {
   const rot = (((Math.round(Number(raw.rot)) || 0) % 360) + 360) % 360;
   const flip = raw.flip === true;
   const hidden = raw.hidden === true;
+  const locked = raw.locked === true ? true : undefined; // locked: nobody can move it
   const z = Math.round(Number(raw.z) || 0);
   // A token can follow a character sheet (only a sheet of this table is accepted)
   const sheetId = typeof raw.sheetId === "string" && camp.sheets?.[raw.sheetId] ? raw.sheetId : undefined;
-  const tok: Token = { id, x, y, color, label, size, ownerId, hp, maxHp, image, rot, flip, hidden, z, sheetId };
+  const tok: Token = { id, x, y, color, label, size, ownerId, hp, maxHp, image, rot, flip, hidden, z, sheetId, locked };
   if (sheetId && raw.hp === undefined) pullFromSheet(camp, tok); // a new token starts with its sheet's HP and owner
   return tok;
 }
@@ -147,8 +206,8 @@ function tokensFor(camp: Campaign, role: Role) {
 }
 
 function emitToken(camp: Campaign, event: string, t: Token) {
-  io.to(gmRoom(camp)).emit(event, t);
-  if (!t.hidden) io.to(playerRoom(camp)).emit(event, forPlayers(t));
+  io.to(mapRooms(camp, "gm")).emit(event, t);
+  if (!t.hidden) io.to(mapRooms(camp, "players")).emit(event, forPlayers(t));
 }
 
 // Layer number for a new token: above all others
@@ -163,11 +222,21 @@ function addTokenTo(camp: Campaign, raw: Partial<Token>): Token | null {
        return camp.tokens[id];
 }
 
+// A colour per player (token ring and 3D dice). The GM picks it; until then a colour from this list. The GM: white dice.
+const PLAYER_COLORS = ["#e74c3c", "#3498db", "#2ecc71", "#f39c12", "#9b59b6", "#1abc9c", "#e84393", "#795548"];
+function colorOf(camp: Campaign, id: string): string {
+  const set = (camp as { playerColors?: Record<string, string> }).playerColors?.[id];
+  if (set) return set;
+  if (id === camp.gmId) return "#ffffff";
+  const i = Math.max(0, camp.memberIds.indexOf(id));
+  return PLAYER_COLORS[i % PLAYER_COLORS.length];
+}
+
 function membersOf(camp: Campaign) {
   return [camp.gmId, ...camp.memberIds]
     .map((id) => db.accounts[id])
     .filter(Boolean)
-    .map((a) => ({ id: a.id, name: a.name, role: a.role }));
+    .map((a) => ({ id: a.id, name: a.name, role: a.role, color: colorOf(camp, a.id) }));
 }
 
 const canSee = (m: Msg, id: string) => m.to === null || m.fromId === id || m.to.includes(id);
@@ -272,17 +341,27 @@ function tierInfo(camp: Campaign) {
 
 // The GM's map list, open map and tier numbers
 function sendMaps(camp: Campaign) {
-  io.to(gmRoom(camp)).emit("maps", { activeMapId: camp.activeMapId, maps: mapList(camp), tier: tierInfo(camp) });
+  io.to(gmRoom(camp)).emit("maps", { activeMapId: camp.activeMapId, playerMapId: playerMapIdOf(camp), maps: mapList(camp), tier: tierInfo(camp) });
 }
 
 // Everyone gets the open map, its tokens (players without hidden tokens) and its drawings
-function broadcastScene(camp: Campaign) {
-  io.to(gmRoom(camp)).emit("scene", { map: mapInfo(camp), tokens: tokensFor(camp, "gm"), drawings: drawingsOf(camp) });
-  io.to(playerRoom(camp)).emit("scene", { map: mapInfo(camp), tokens: tokensFor(camp, "player"), drawings: drawingsOf(camp) });
-  sendInitiative(camp);
+// who: "gm" = only the GM (they opened another map; the players stay where they are)
+function broadcastScene(camp: Campaign, who: "all" | "gm" = "all") {
+  const b = baseOf(camp); // the GM's map
+  const pv = playerView(b); // the players' map
+  io.to(gmRoom(b)).emit("measure", measureOf(b));
+  io.to(gmRoom(b)).emit("scene", { map: mapInfo(b), tokens: tokensFor(b, "gm"), drawings: drawingsOf(b) });
+  if (who === "gm") {
+    io.to(gmRoom(b)).emit("initiative", initiativeFor(b, "gm"));
+    return;
+  }
+  io.to(playerRoom(b)).emit("measure", measureOf(pv));
+  io.to(playerRoom(b)).emit("scene", { map: mapInfo(pv), tokens: tokensFor(pv, "player"), drawings: drawingsOf(pv) });
+  sendInitiative(b);
+  if (pv.map.id !== b.map.id) sendInitiative(pv);
 }
 
-const measureOf = (camp: Campaign): Measure => ({ ...DEFAULT_MEASURE, ...camp.measure });
+const measureOf = (camp: Campaign): Measure => ({ ...DEFAULT_MEASURE, ...camp.measure, ...(camp.map.ftPerSquare ? { ftPerSquare: camp.map.ftPerSquare } : {}) });
 // The polygons of the open map
 const drawingsOf = (camp: Campaign): Drawing[] => (camp.map.drawings ??= []);
 
@@ -344,8 +423,8 @@ function dropFromInitiative(camp: Campaign, id: string) {
 }
 
 function sendInitiative(camp: Campaign) {
-  io.to(gmRoom(camp)).emit("initiative", initiativeFor(camp, "gm"));
-  io.to(playerRoom(camp)).emit("initiative", initiativeFor(camp, "player"));
+  io.to(mapRooms(camp, "gm")).emit("initiative", initiativeFor(camp, "gm"));
+  io.to(mapRooms(camp, "players")).emit("initiative", initiativeFor(camp, "player"));
 }
 
 function sendInit(socket: Socket, acc: Account, camp: Campaign) {
@@ -361,7 +440,7 @@ function sendInit(socket: Socket, acc: Account, camp: Campaign) {
     measure: measureOf(camp),
     drawings: drawingsOf(camp),
     ...(acc.role === "gm"
-      ? { library: camp.library, maps: mapList(camp), activeMapId: camp.activeMapId, tier: tierInfo(camp) }
+      ? { library: camp.library, maps: mapList(camp), activeMapId: camp.activeMapId, playerMapId: playerMapIdOf(camp), tier: tierInfo(camp) }
       : {}),
   });
 }
@@ -664,7 +743,7 @@ app.post("/api/upload", express.raw({ type: () => true, limit: "6mb" }), async (
       target.w = clamp(Math.round(Number(req.query.w)) || 2000, MIN_MAP, MAX_MAP);
       target.h = clamp(Math.round(Number(req.query.h)) || 2000, MIN_MAP, MAX_MAP);
       fitTokens(camp, target);
-      if (target.id === camp.activeMapId) io.to(everyone(camp)).emit("map", mapInfo(camp));
+      mapInfoTo(camp, target);
     } else if (kind === "thumb" && target) {
       target.thumb = url;
     } else if (kind === "sheet" && sheetT) {
@@ -691,7 +770,7 @@ app.use((err: { type?: string }, _req: express.Request, res: express.Response, _
 
 type Patch = {
   id: string; label?: string; color?: string; size?: number; ownerId?: string | null;
-  hp?: number; maxHp?: number; hidden?: boolean;
+  hp?: number; maxHp?: number; hidden?: boolean; locked?: boolean;
 };
 
 io.on("connection", (socket) => {
@@ -798,7 +877,7 @@ io.on("connection", (socket) => {
   socket.on("hello", () => {
     if (acc0?.role === "admin") sendAdminInit(socket, acc0);
     else if (acc0 && camp0) {
-      if (isActive(camp0)) sendInit(socket, acc0, camp0);
+      if (isActive(camp0)) sendInit(socket, acc0, acc0.role === "gm" ? camp0 : playerView(camp0));
       else socket.emit("locked", { role: acc0.role, campaign: camp0.name });
     } else socket.emit("unauth");
   });
@@ -819,8 +898,8 @@ io.on("connection", (socket) => {
 
   // ---------- signed in and active ----------
   const acc = acc0;
-  const camp = camp0;
   const isGm = acc.role === "gm";
+  const camp = isGm ? camp0 : playerView(camp0); // a player works on the players' map
   socket.data.role = acc.role;
   socket.join([acctRoom(acc.id), isGm ? gmRoom(camp) : playerRoom(camp)]);
   sendInit(socket, acc, camp);
@@ -894,7 +973,7 @@ io.on("connection", (socket) => {
     m.h = clamp(Math.round(Number(p.h)) || m.h, MIN_MAP, MAX_MAP);
     fitTokens(camp, m);
     save();
-    if (m.id === camp.activeMapId) io.to(everyone(camp)).emit("map", mapInfo(camp));
+    mapInfoTo(camp, m);
     sendMaps(camp);
   });
 
@@ -905,7 +984,7 @@ io.on("connection", (socket) => {
     m.image = undefined;
     m.thumb = undefined;
     gcAssets(camp);
-    if (m.id === camp.activeMapId) io.to(everyone(camp)).emit("map", mapInfo(camp));
+    mapInfoTo(camp, m);
     sendMaps(camp);
   });
 
@@ -930,13 +1009,14 @@ io.on("connection", (socket) => {
     m.name = cleanName(p.name, m.name);
     save();
     sendMaps(camp);
-    if (m.id === camp.activeMapId) io.to(everyone(camp)).emit("map", mapInfo(camp));
+    mapInfoTo(camp, m);
   });
 
   socket.on("deleteMap", (id: string, cb?: Cb) => {
     const m = typeof id === "string" ? camp.maps[id] : undefined;
     if (!isGm || !m) return;
     if (m.id === camp.activeMapId) return cb?.({ error: "Open another map first, then delete this one." });
+    if (m.id === playerMapIdOf(camp)) return cb?.({ error: "The players are on this map. Activate another map first." });
     if (Object.keys(camp.maps).length <= 1) return cb?.({ error: "You need at least one map." });
     delete camp.maps[id];
     gcAssets(camp);
@@ -944,10 +1024,22 @@ io.on("connection", (socket) => {
     cb?.({ ok: true });
   });
 
-  // Everyone switches to this map
+  // GM: open this map (the players stay where they are)
   socket.on("activateMap", (id: string) => {
     if (!isGm || typeof id !== "string" || !camp.maps[id] || id === camp.activeMapId) return;
+    const pm = camp as { playerMapId?: string };
+    if (!pm.playerMapId || !camp.maps[pm.playerMapId]) pm.playerMapId = camp.activeMapId; // players stay on the old map
     camp.activeMapId = id;
+    save();
+    broadcastScene(camp, "gm");
+    sendMaps(camp);
+  });
+
+  // GM: move all players to this map (the GM opens it too)
+  socket.on("pullPlayers", (id: string) => {
+    if (!isGm || typeof id !== "string" || !camp.maps[id]) return;
+    camp.activeMapId = id;
+    (camp as { playerMapId?: string }).playerMapId = id;
     save();
     broadcastScene(camp);
     sendMaps(camp);
@@ -1000,7 +1092,7 @@ io.on("connection", (socket) => {
   });
 
   // GM: tokens
-    socket.on("addToken", (raw: Partial<Token> & { save?: boolean }) => {
+    socket.on("addToken", (raw: Partial<Token> & { save?: boolean; sheet?: boolean }) => {
     if (!isGm || !raw || typeof raw !== "object") return;
     const count = Object.keys(camp.tokens).length;
     if (count >= MAX_TOKENS) return;
@@ -1011,7 +1103,8 @@ io.on("connection", (socket) => {
       { ...raw, x: hasPos ? raw.x : pos, y: hasPos ? raw.y : pos, z: nextZ(camp) },
       id, camp
     );
-    if (raw.save === true) saveToLibrary(camp, camp.tokens[id]); // also keep it in the library
+    if (raw.sheet === true) { const made = createSheetForToken(camp, camp.tokens[id]); if (made) notifySheet(camp, made.id); }
+     if (raw.save === true) saveToLibrary(camp, camp.tokens[id]); // also keep it in the library
     save();
     emitToken(camp, "tokenAdded", camp.tokens[id]);
   });
@@ -1031,6 +1124,7 @@ io.on("connection", (socket) => {
         hp: p.hp ?? cur.hp,
         maxHp: p.maxHp ?? cur.maxHp,
         hidden: p.hidden ?? cur.hidden,
+        locked: p.locked ?? cur.locked,
       },
       cur.id, camp
     );
@@ -1041,12 +1135,12 @@ io.on("connection", (socket) => {
     save();
     if (!wasHidden && next.hidden) {
       // Hiding: players lose the token completely
-      io.to(gmRoom(camp)).emit("tokenUpdated", next);
-      io.to(playerRoom(camp)).emit("tokenRemoved", next.id);
+      io.to(mapRooms(camp, "gm")).emit("tokenUpdated", next);
+      io.to(mapRooms(camp, "players")).emit("tokenRemoved", next.id);
     } else if (wasHidden && !next.hidden) {
       // Revealing: players receive it as a new token
-      io.to(gmRoom(camp)).emit("tokenUpdated", next);
-      io.to(playerRoom(camp)).emit("tokenAdded", forPlayers(next));
+      io.to(mapRooms(camp, "gm")).emit("tokenUpdated", next);
+      io.to(mapRooms(camp, "players")).emit("tokenAdded", forPlayers(next));
     } else {
       emitToken(camp, "tokenUpdated", next);
     }
@@ -1064,11 +1158,17 @@ io.on("connection", (socket) => {
   });
 
   // Rotate / flip the picture: the GM for any token, a player for their own
-  socket.on("setLook", (p: { id: string; rot?: number; flip?: boolean }) => {
+  socket.on("setLook", (p: { id: string; rot?: number; flip?: boolean; size?: number }) => {
     const t = camp.tokens[p?.id];
     if (!t || (!isGm && (t.ownerId !== acc.id || t.hidden))) return;
     if (p.rot !== undefined) t.rot = (((Math.round(Number(p.rot)) || 0) % 360) + 360) % 360;
    if (p.flip !== undefined) t.flip = p.flip === true;
+    if (p.size !== undefined) {
+      // the token's player may change its size too; it stays inside the map
+      t.size = clamp(Math.round(Number(p.size)) || 1, 1, 10);
+      t.x = clamp(t.x, 0, camp.map.w - t.size * CELL);
+      t.y = clamp(t.y, 0, camp.map.h - t.size * CELL);
+    }
     if (isGm) syncLibrary(camp, t);
     save();
     emitToken(camp, "tokenUpdated", t);
@@ -1096,13 +1196,22 @@ io.on("connection", (socket) => {
     save();
   });
 
-  socket.on("removeToken", (id: string) => {
-    if (!isGm || !camp.tokens[id]) return;
-    dropFromInitiative(camp, id); // before the token is gone, so the turn can step back
+   socket.on("removeToken", (id: string) => {
+    if (!isGm || typeof id !== "string" || !camp.tokens[id]) return;
+    try {
+      dropFromInitiative(camp, id); // before the token is gone, so the turn can step back
+    } catch (e) {
+      console.error("removeToken: initiative step failed", e);
+    }
     delete camp.tokens[id];
-    gcAssets(camp);
-    io.to(everyone(camp)).emit("tokenRemoved", id);
-    sendInitiative(camp);
+    io.to(mapRooms(camp)).emit("tokenRemoved", id); // tell everyone first, so the token always leaves the screen
+    try {
+      gcAssets(camp);
+      sendInitiative(camp);
+    } catch (e) {
+      console.error("removeToken: cleanup failed", e);
+      save();
+    }
   });
 
   // Players: only their own token
@@ -1118,11 +1227,12 @@ io.on("connection", (socket) => {
   socket.on("move", ({ id, x, y }: { id: string; x: number; y: number }) => {
     const t = camp.tokens[id];
     if (!t || (!isGm && (t.ownerId !== acc.id || t.hidden))) return;
+    if (t.locked) return; // unlock it first (token toolbar)
     t.x = clamp(Number(x) || 0, 0, camp.map.w - t.size * CELL);
     t.y = clamp(Number(y) || 0, 0, camp.map.h - t.size * CELL);
     save();
     // Moves of hidden tokens are only sent to the GM
-    socket.to(t.hidden ? [gmRoom(camp)] : everyone(camp)).emit("moved", { id, x: t.x, y: t.y });
+    socket.to(t.hidden ? mapRooms(camp, "gm") : mapRooms(camp)).emit("moved", { id, x: t.x, y: t.y });
   });
 
   // A token uses an action on another token.
@@ -1138,7 +1248,7 @@ io.on("connection", (socket) => {
 
     // If a hidden token is involved, only the GM sees the move or shot and the chat line
     const secret = !!src.hidden || !!dst.hidden;
-    const rooms = secret ? [gmRoom(camp)] : everyone(camp);
+    const rooms = secret ? mapRooms(camp, "gm") : mapRooms(camp);
 
     const sSize = src.size * CELL;
     const dSize = dst.size * CELL;
@@ -1260,6 +1370,25 @@ io.on("connection", (socket) => {
   });
 
   // Roll initiative for a token. The GM can roll for any token (again too); a player once, for their own.
+  // GM: roll initiative for every GM token (NPC / monster) that has no value yet. One chat line, for the GM only.
+  socket.on("initiativeRollGm", () => {
+    if (!isGm || !allow(socket, "init", 20, 10_000)) return;
+    const init = initOf(camp);
+    if (!init.active) return;
+    const sides = initDie(camp);
+    const rolled: string[] = [];
+    for (const e of init.entries) {
+      const t = camp.tokens[e.tokenId];
+      if (!t || t.ownerId !== null || e.value !== null) continue;
+      e.value = 1 + Math.floor(Math.random() * sides);
+      rolled.push(`${t.label} ${e.value}`);
+    }
+    if (!rolled.length) return;
+    save();
+    postMsg(camp, acc, { to: [camp.gmId], kind: "action", text: `Initiative (d${sides}) for GM tokens: ${rolled.join(", ")}` });
+    sendInitiative(camp);
+  });
+
   socket.on("initiativeRoll", (p: { tokenId?: string }) => {
     if (!allow(socket, "init", 20, 10_000)) return;
     const init = initOf(camp);
@@ -1328,7 +1457,7 @@ io.on("connection", (socket) => {
     sendInitiative(camp);
   });
   // GM: draw a polygon on the open map
-  socket.on("drawingAdd", (p: { points?: unknown; stroke?: unknown; fill?: unknown }) => {
+  socket.on("drawingAdd", (p: { points?: unknown; stroke?: unknown; fill?: unknown; opacity?: unknown; fx?: unknown; fxMode?: unknown }) => {
     if (!isGm || !p || !Array.isArray(p.points)) return;
     const list = drawingsOf(camp);
     if (list.length >= MAX_DRAWINGS) return;
@@ -1345,10 +1474,24 @@ io.on("connection", (socket) => {
     const stroke = color(p.stroke);
     const fill = color(p.fill);
     if (stroke === null && fill === null) return; // the border and the fill cannot both be transparent
-    const d: Drawing = { id: randomUUID(), points: pts, stroke, fill };
+    const op = Math.round(Number(p.opacity));
+    const opacity = Number.isFinite(op) ? clamp(op, 0, 100) : 100; // fill opacity in %
+    const d: Drawing = { id: randomUUID(), points: pts, stroke, fill, ...(fill && opacity < 100 ? { opacity } : {}), ...drawingFxOf(p) };
     list.push(d);
     save();
-    io.to(everyone(camp)).emit("drawingAdded", d);
+    io.to(mapRooms(camp)).emit("drawingAdded", d);
+    if (d.fxMode === "fade") {
+      // "burst, then remove": the shape goes away once its effect has played
+      const mapId = camp.map.id;
+      setTimeout(() => {
+        const l = (camp.maps[mapId] as { drawings?: Drawing[] } | undefined)?.drawings;
+        const i = l ? l.findIndex((x: Drawing) => x.id === d.id) : -1;
+        if (!l || i < 0) return;
+        l.splice(i, 1);
+        save();
+        io.to(roomsOfMap(camp, mapId)).emit("drawingRemoved", d.id);
+      }, FADE_MS);
+    }
   });
 
     // GM: move a polygon (the same shape in a new place)
@@ -1366,7 +1509,7 @@ io.on("connection", (socket) => {
     }
     d.points = pts;
     save();
-    socket.to(everyone(camp)).emit("drawingMoved", { id: d.id, points: pts });
+    socket.to(mapRooms(camp)).emit("drawingMoved", { id: d.id, points: pts });
   });
 
   // GM: delete a polygon
@@ -1377,7 +1520,7 @@ io.on("connection", (socket) => {
     if (i < 0) return;
     list.splice(i, 1);
     save();
-    io.to(everyone(camp)).emit("drawingRemoved", p.id);
+    io.to(mapRooms(camp)).emit("drawingRemoved", p.id);
   });
   // GM: the dice used for initiative
   socket.on("setInitiativeDie", (die: number) => {
@@ -1400,7 +1543,8 @@ io.on("connection", (socket) => {
     }
     camp.measure = m;
     save();
-    io.to(everyone(camp)).emit("measure", m);
+    io.to(gmRoom(camp)).emit("measure", measureOf(baseOf(camp)));
+    io.to(playerRoom(camp)).emit("measure", measureOf(playerView(baseOf(camp))));
     cb?.({ ok: true });
   });
     // Cursor ping: the browser sends it after a 3 second hold. Everyone sees a ripple with the name.
@@ -1409,7 +1553,7 @@ io.on("connection", (socket) => {
     const x = Number(p?.x);
     const y = Number(p?.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    io.to(everyone(camp)).emit("pinged", {
+    io.to(mapRooms(camp)).emit("pinged", {
       id: randomUUID(),
       x: clamp(x, 0, camp.map.w),
       y: clamp(y, 0, camp.map.h),
@@ -1417,11 +1561,68 @@ io.on("connection", (socket) => {
       gm: isGm,
     });
   });
+  registerWeatherHandlers(socket, { camp, isGm, save, paid: () => (db.accounts[baseOf(camp).gmId]?.tier ?? "free") !== "free", broadcast: (ev, payload) => io.to(mapRooms(camp)).emit(ev, payload) });
+  registerNotesHandlers(socket, { camp, isGm, save, broadcast: (ev, payload) => io.to(mapRooms(camp)).emit(ev, payload) });
+  registerScaleHandlers(socket, { camp, isGm, save, broadcast: (ev, payload) => io.to(everyone(camp)).emit(ev, payload), changed: () => { io.to(gmRoom(camp)).emit("measure", measureOf(baseOf(camp))); io.to(playerRoom(camp)).emit("measure", measureOf(playerView(baseOf(camp)))); } });
+
+  registerThemeHandlers(socket, { camp, isGm, save, broadcast: (ev, payload) => io.to(everyone(camp)).emit(ev, payload) });
+  registerFxHandlers(socket, {
+    camp, isGm, accId: acc.id, save, accName: acc.name, paid: () => (db.accounts[baseOf(camp).gmId]?.tier ?? "free") !== "free",
+    toMap: (ev, payload, gmOnly) => io.to(mapRooms(camp, gmOnly ? "gm" : "all")).emit(ev, payload),
+    toCamp: (ev, payload, gmOnly) => io.to(gmOnly ? gmRoom(baseOf(camp)) : everyone(baseOf(camp))).emit(ev, payload),
+  });
+  registerGroupRollHandlers(socket, {
+    camp: baseOf(camp), acc, isGm,
+    toAll: (ev, payload) => io.to(everyone(baseOf(camp))).emit(ev, payload),
+    postRoll: (roll) => postMsg(camp, acc, { to: null, kind: "roll", roll }),
+    postAction: (text) => postMsg(camp, acc, { to: null, kind: "action", text }),
+    initiative: { // group initiative: the list of the open map (started like the Start initiative button)
+      die: () => initDie(baseOf(camp)),
+      ensure: () => {
+        const b = baseOf(camp);
+        const init = initOf(b);
+        if (init.active) return false;
+        init.active = true;
+        init.startedAt = Date.now();
+        init.round = 1;
+        init.currentId = null;
+        init.entries = Object.values(b.tokens).map((t) => ({ tokenId: t.id, value: null }));
+        save();
+        sendInitiative(b);
+        return true;
+      },
+      set: (tokenId, value) => {
+        const b = baseOf(camp);
+        const init = initOf(b);
+        if (!init.active || !b.tokens[tokenId]) return;
+        let e = init.entries.find((x) => x.tokenId === tokenId);
+        if (!e) init.entries.push((e = { tokenId, value: null }));
+        e.value = clamp(Math.round(value), -99, 999);
+        save();
+        sendInitiative(b);
+      },
+    },
+  });
+  registerCastHandlers(socket, {
+    camp: baseOf(camp), acc, isGm, save, changed: (id) => notifySheet(baseOf(camp), id),
+    postAction: (text) => postMsg(camp, acc, { to: null, kind: "action", text }),
+    whisperGm: (text) => postMsg(camp, acc, { to: [baseOf(camp).gmId], kind: "action", text }),
+  });
   registerSheetHandlers(socket, {
     gcAssets: () => gcAssets(camp), addToken: (raw) => addTokenTo(camp, raw),
-    camp, acc, isGm,
+    camp: baseOf(camp), acc, isGm,
     postRoll: (to, roll) => postMsg(camp, acc, { to, kind: "roll", roll }),
-    tokenUpdated: (t) => { syncLibrary(camp, t); emitToken(camp, "tokenUpdated", t); },
+    postAction: (text) => postMsg(camp, acc, { to: null, kind: "action", text }),
+        tokenUpdated: (t) => { syncLibrary(camp, t); emitTokenAnywhere(camp, "tokenUpdated", t); }, // whoever is on the token's map
+  });
+  // GM: the colour of a player (or of the GM)
+  socket.on("setPlayerColor", (p: { id?: string; color?: string }) => {
+    if (!isGm || typeof p?.id !== "string" || typeof p.color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(p.color)) return;
+    if (p.id !== camp.gmId && !camp.memberIds.includes(p.id)) return;
+    const c = camp as { playerColors?: Record<string, string> };
+    (c.playerColors ??= {})[p.id] = p.color.toLowerCase();
+    save();
+    io.to(everyone(camp)).emit("members", membersOf(camp));
   });
   // GM: clear the chat for everyone
   socket.on("clearChat", () => {

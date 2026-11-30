@@ -2,12 +2,13 @@ export type Role = "gm" | "player";
 export type Tier = "free" | "basic" | "pro" | "master";
 export type TierSetting = { maxMaps: number; storageMb: number };
 export type Me = { id: string; name: string; role: Role };
-export type Member = { id: string; name: string; role: Role };
+export type Member = { id: string; name: string; role: Role; color?: string; };
 export type Token = {
   id: string; x: number; y: number; color: string; label: string;
   size: number; ownerId: string | null; hp?: number; maxHp?: number; image?: string;
   rot?: number; flip?: boolean; hidden?: boolean; z?: number;
   sheetId?: string;
+  locked?: boolean; // nobody can move it (token toolbar)
 };
 export type MapInfo = { id?: string; name?: string; image?: string; w: number; h: number };
 export type MapSummary = { id: string; name: string; w: number; h: number; image?: string; thumb?: string };
@@ -38,7 +39,7 @@ export type Init = {
   library?: SavedToken[]; maps?: MapSummary[]; activeMapId?: string; tier?: TierInfo;
   
 };
-export type Drawing = { id: string; points: [number, number][]; stroke: string | null; fill: string | null };
+export type Drawing = { id: string; points: [number, number][]; stroke: string | null; fill: string | null; opacity?: number; fx?: string | null; fxMode?: string | null; };
 export type GmRow = {
   id: string; username: string; campaign: string; players: number; online: number;
   paid: boolean; paidUntil: number | null; tier: Tier; maps: number;

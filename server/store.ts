@@ -26,6 +26,7 @@ export type Token = {
   size: number; ownerId: string | null; hp: number; maxHp: number; image?: string;
   rot?: number; flip?: boolean; hidden?: boolean; z?: number;
   sheetId?: string; // the character sheet this token follows (its HP and owner)
+  locked?: boolean; // nobody can move it (token toolbar)
 };
 // One entry of the Library Contents. `list` is the sheet list it fits (traits, items...); values are one row of that list.
   export type ContentEntry = {
@@ -62,13 +63,15 @@ export type Initiative = {
   currentId?: string | null; // the token whose turn it is
 };
 // A polygon drawn on a map. A border or fill of null means transparent (never both).
-export type Drawing = { id: string; points: [number, number][]; stroke: string | null; fill: string | null };
+export type Drawing = { id: string; points: [number, number][]; stroke: string | null; fill: string | null; opacity?: number; fx?: string | null; fxMode?: string | null; };
 
 // One map with its own tokens
 export type SceneMap = {
   id: string; name: string; image?: string; thumb?: string; w: number; h: number;
   tokens: Record<string, Token>; createdAt: number;
   initiative?: Initiative; // the initiative tracker of this map
+  ftPerSquare?: number; // feet per square of this map (empty: the table's default)
+  weather?: { kind: string; level: number }; // weather effect of this map
     drawings?: Drawing[]; // polygons drawn on this map
 };
 

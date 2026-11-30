@@ -1,3 +1,5 @@
+import { onClassRequest } from "./classRequest";
+import { useOnlyOnePopup } from "./onePopup";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChangeEvent, CSSProperties, PointerEvent } from "react";
@@ -11,6 +13,28 @@ import { useSheets } from "./useSheets";
 import { prepareMap, prepareThumb, prepareToken, upload } from "./imageUtils";
 import { signOut, socket } from "./socket";
 import { row } from "./styles";
+import { useWeather } from "./useWeather";
+import { useTheme } from "./useTheme";
+import { useFx } from "./useFx";
+import { FxLayer } from "./FxLayer";
+import { FxButton, FxHandles } from "./FxButton";
+import { AREA_FX, FX_MODES } from "./fxPresets";
+import { PanelIcon } from "./PanelIcons";
+import { ThemeSettings } from "./ThemeSettings";
+import { TokenToolbar } from "./TokenToolbar";
+import { EmoteLayer } from "./EmoteLayer";
+import { SafetyAlerts } from "./SafetyAlerts";
+import { GroupRollButton, GroupRollLayer } from "./GroupRoll";
+import { TokensList } from "./TokensList";
+import { PrefabsList } from "./PrefabsList";
+import { WeatherLayer } from "./WeatherLayer";
+import { WeatherButton } from "./WeatherButton";
+import { useMapNotes } from "./useMapNotes";
+import { MapNotesLayer } from "./MapNotesLayer";
+import { MapNotesButton } from "./MapNotesButton";
+import type { NoteDraft } from "./NoteIcons";
+import { useMapScales } from "./useMapScales";
+import { MapScaleRow } from "./MapScaleRow";
 import type {
   Drawing, InitEntry, Init, InitiativeState, Invite, MapInfo, MapSummary, MapsPayload, Measure, Member, Msg,
   Roll, SavedToken, Tier, TierInfo, Token,
@@ -18,14 +42,59 @@ import type {
 import { TrashIcon } from "./TrashIcon";
 
 
+// Colours for the 3D dice: the body in the player's colour, numbers in black or white (whichever reads better)
+function diceColors(bg: string) {
+  const n = parseInt(bg.slice(1), 16);
+  const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  const fg = lum > 0.6 ? "#000000" : "#ffffff";
+  return { name: `player${bg}`, foreground: fg, background: bg, outline: bg, texture: "none", material: "plastic" };
+}
+
+// ---------- drawing shapes ----------
+type ShapeKind = "polygon" | "square" | "circle" | "triangle";
+const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
+  { id: "polygon", label: "Polygon (tap the corners)", icon: "M12 2l9 6.5-3.5 11h-11L3 8.5z" },
+  { id: "square", label: "Square (cube): press on one side, drag toward where it grows", icon: "M4 4h16v16H4z" },
+  { id: "circle", label: "Circle: press on the centre, drag out to the radius", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" },
+  { id: "triangle", label: "Triangle (cone): press on the tip, drag where it points", icon: "M3 12L21 3v18z" },
+];
+// The corners of a shape that starts at (ax, ay) and is dragged to (bx, by), like a spell area:
+//   circle: centre (ax, ay), radius = the drag. square: (ax, ay) is the middle of one side, it grows toward the drag.
+//   triangle: a cone, tip at (ax, ay), pointing at the drag, as wide at its end as it is long.
+function shapePoints(kind: ShapeKind, ax: number, ay: number, bx: number, by: number, _free = false): [number, number][] {
+  void _free;
+  const r1 = (n: number) => Math.round(n * 10) / 10;
+  const len = Math.hypot(bx - ax, by - ay);
+  if (len < 1) return [];
+  const ux = (bx - ax) / len, uy = (by - ay) / len; // along the drag
+  const px = -uy, py = ux; // across it
+  const pt = (along: number, across: number): [number, number] => [r1(ax + ux * along + px * across), r1(ay + uy * along + py * across)];
+  if (kind === "circle") {
+    return Array.from({ length: 48 }, (_, k) => {
+      const t = (k / 48) * Math.PI * 2;
+      return [r1(ax + len * Math.cos(t)), r1(ay + len * Math.sin(t))] as [number, number];
+    });
+  }
+  if (kind === "square") return [pt(0, -len / 2), pt(len, -len / 2), pt(len, len / 2), pt(0, len / 2)];
+  return [pt(0, 0), pt(len, -len / 2), pt(len, len / 2)];
+}
+// Where the drag ends: with snapping, the length is a whole number of squares (at least one)
+function shapeEnd(ax: number, ay: number, bx: number, by: number, snap: boolean): { x: number; y: number } {
+  const len = Math.hypot(bx - ax, by - ay);
+  if (!snap || len < 1) return { x: bx, y: by };
+  const k = Math.max(CELL, Math.round(len / CELL) * CELL) / len;
+  return { x: ax + (bx - ax) * k, y: ay + (by - ay) * k };
+}
+
 type DiceBoxLike = {
   roll: (notation: string) => Promise<unknown>;
   initialize?: () => Promise<unknown>;
   clearDice?: () => void;
+  updateConfig?: (o: Record<string, unknown>) => unknown; // dice colours
 };
 type TokenPatch = {
   label?: string; color?: string; size?: number; ownerId?: string | null;
-  hp?: number; maxHp?: number; hidden?: boolean;
+  hp?: number; maxHp?: number; hidden?: boolean; locked?: boolean;
 };
 type View = { x: number; y: number; z: number }; // pan in screen px, zoom factor
 type Pt = { x: number; y: number };
@@ -36,11 +105,12 @@ type Tool = "none" | "line" | "circle" | "range";
 type Ruler = { kind: "line" | "circle" | "range"; ax: number; ay: number; bx: number; by: number; tokenId?: string };
 type PingEvent = { id: string; x: number; y: number; name: string; gm: boolean };
 type Gesture =
-  | { kind: "pan"; sx: number; sy: number; vx: number; vy: number; moved: boolean; tap?: string; poly?: boolean; pinged?: boolean }
+  | { kind: "pan"; sx: number; sy: number; vx: number; vy: number; moved: boolean; tap?: string; poly?: boolean; pinged?: boolean; note?: string; place?: boolean; fxPlace?: boolean; fxId?: string }
   | { kind: "drawing"; id: string; sx: number; sy: number; ox: number; oy: number; orig: [number, number][]; moved: boolean }
   | { kind: "token"; id: string; dx: number; dy: number; sx: number; sy: number; moved: boolean }
   | { kind: "pinch"; dist: number; z: number; mapX: number; mapY: number }
   | { kind: "measure"; tool: "line" | "circle" }
+  | { kind: "shape"; ax: number; ay: number } // drawing a square, circle or triangle
   | null;
 type PanGesture = Extract<NonNullable<Gesture>, { kind: "pan" }>;
 
@@ -49,7 +119,7 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4;
 const EDGE = 60; // how far past the map edge you can pan
 const TAP_SLOP = 6; // movement (px) under which a press counts as a tap
-const ROTATE_STEP = 15; // degrees per click of the rotate buttons
+const ROTATE_STEP = 45; // degrees per click of the rotate buttons
 const DICE_KEY = "vtt:dice3d";
 const SNAP_KEY = "vtt:snap";
 const GRID_KEY = "vtt:grid";
@@ -76,7 +146,8 @@ const fmtMb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
 const PANEL_W = 460; // width of the side panel on laptop screens
 
 const floating: CSSProperties = {
-  background: "#fff", border: "1px solid #bbb", borderRadius: 10, boxShadow: "0 6px 24px #0005",
+  background: "var(--vtt-bg, #fff)", border: "1px solid var(--vtt-border, #bbb)", color: "var(--vtt-text, #222)",
+  borderRadius: 10, boxShadow: "0 6px 24px #0005",
 };
 const TAB_ICONS: Record<Tab, { src: string; label: string }> = {
   token: { src: "/assets/user.webp", label: "My token" },
@@ -84,7 +155,7 @@ const TAB_ICONS: Record<Tab, { src: string; label: string }> = {
   tokens: { src: "/assets/user.webp", label: "Tokens" },
   invite: { src: "/assets/invitelink.webp", label: "Invite players" },
   settings: { src: "/assets/gearsettings.webp", label: "Settings" },
-  library: { src: "/assets/library.svg", label: "Library" },
+  library: { src: "/assets/library.svg", label: "Maps & prefabs" },
   initiative: { src: "/assets/sword.webp", label: "Initiative" },
     sheets: { src: "/assets/sheet.svg", label: "Character sheets" },
 };
@@ -128,16 +199,12 @@ function IconTab({
       : {
           ...base, height: size + 16, border: "none",
           ...(stretch ? { flex: 1, minWidth: 0 } : { width: size + 22 }),
-          borderBottom: `3px solid ${active ? "#222" : "transparent"}`,
-          borderRadius: "6px 6px 0 0", background: active ? "#ececec" : "transparent",
+          borderBottom: active ? "3px solid var(--vtt-text, #222)" : "3px solid transparent", color: "var(--vtt-text, #222)",
+          borderRadius: "6px 6px 0 0", background: active ? "color-mix(in srgb, var(--vtt-text, #222) 12%, transparent)" : "transparent",
         };
   return (
     <button onClick={onClick} title={t.label} aria-label={t.label} style={style}>
-      {/* multiply makes a white picture background see-through */}
-      <img
-        src={t.src} alt="" width={size} height={size} draggable={false}
-        style={{ display: "block", mixBlendMode: "multiply", pointerEvents: "none" }}
-      />
+      <PanelIcon id={id} size={size} />
       {badge ? (
         <span
           style={{
@@ -153,6 +220,23 @@ function IconTab({
 }
 
 // Find: centers the map on a token. Shown as an icon to save space.
+// Small icon buttons of the map cards (eye = open for the GM, star = the players' map)
+const EYE = "M12 5C6.5 5 2.7 9.4 1.5 12c1.2 2.6 5 7 10.5 7s9.3-4.4 10.5-7C21.3 9.4 17.5 5 12 5zm0 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z";
+const STAR = "M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.1l-6.1 3.5 1.4-6.8-5.1-4.7 6.9-.8z";
+const STAR_OUTLINE = "M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.1l-6.1 3.5 1.4-6.8-5.1-4.7 6.9-.8zm0 4.6l-1.6 3.5-3.8.4 2.8 2.6-.8 3.7L12 14.9l3.4 1.9-.8-3.7 2.8-2.6-3.8-.4z";
+const SHOW_PREFABS = false; // the Prefabs list in the Library tab is hidden for now (set true to show it again)
+const mapIconBtn: CSSProperties = {
+  width: 32, height: 28, padding: 0, cursor: "pointer", boxSizing: "border-box", borderRadius: 4,
+  display: "inline-flex", alignItems: "center", justifyContent: "center",
+};
+function MapIcon({ d, color }: { d: string; color: string }) {
+  return (
+    <svg viewBox="0 0 24 24" width={18} height={18} aria-hidden style={{ pointerEvents: "none" }}>
+      <path d={d} fill={color} fillRule="evenodd" />
+    </svg>
+  );
+}
+
 function FindButton({ onClick }: { onClick: () => void }) {
   return (
     <button
@@ -247,7 +331,6 @@ export default function Game({ init }: { init: Init }) {
   const [messages, setMessages] = useState<Msg[]>(init.messages);
   const [invites, setInvites] = useState<Invite[]>(init.invites ?? []);
   const [newLabel, setNewLabel] = useState("");
-  const [newColor, setNewColor] = useState("#8e44ad");
   const [newSize, setNewSize] = useState(1);
   const [newOwner, setNewOwner] = useState("");
   const [newHp, setNewHp] = useState(10);
@@ -264,8 +347,15 @@ export default function Game({ init }: { init: Init }) {
   const [showNames, setShowNames] = useState(() => loadFlag(NAMES_KEY, false));
 
   // panel and menu
-    const sheets = useSheets(); // the game engine of this table and the character sheets
+  const sheets = useSheets(); // the game engine of this table and the character sheets
+  const mapScales = useMapScales(); // feet per square of every map
+  const weather = useWeather(); // rain, snow... of the open map
+  const theme = useTheme(); // window colours of this table (GM: Settings)
+  const notes = useMapNotes(); // notes of the open map
+  const fx = useFx(); // particle effects: spell areas, token effects, map effects
+  const [noteDraft, setNoteDraft] = useState<NoteDraft | null>(null); // GM: a note waiting for its spot on the map
   const [open, setOpen] = useState(isGm); // GM starts with the panel open, players with it closed
+  const [dockOpen, setDockOpen] = useState(false); // phones: the tab menu button is fanned out
   const [tab, setTab] = useState<Tab>(isGm ? "tokens" : "token");
   const [menuOpen, setMenuOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
@@ -280,6 +370,8 @@ export default function Game({ init }: { init: Init }) {
     // GM library: maps and saved tokens
   const [maps, setMaps] = useState<MapSummary[]>(init.maps ?? []);
   const [activeMapId, setActiveMapId] = useState(init.activeMapId ?? "");
+  // the map the players are on (the GM can have another map open to prepare it)
+  const [playerMapId, setPlayerMapId] = useState<string>((init as { playerMapId?: string }).playerMapId ?? init.activeMapId ?? "");
   const [tier, setTier] = useState<TierInfo | null>(init.tier ?? null);
   const [library, setLibrary] = useState<SavedToken[]>(init.library ?? []);
   const [newMapName, setNewMapName] = useState("");
@@ -300,8 +392,17 @@ export default function Game({ init }: { init: Init }) {
   const [drawings, setDrawings] = useState<Drawing[]>(init.drawings);
   const [polyMode, setPolyMode] = useState(false); // GM: drawing a polygon
   const [polyPoints, setPolyPoints] = useState<[number, number][]>([]);
+  // only one tool pop-up open at a time (notes, map effects, weather: their own buttons)
+  useOnlyOnePopup("draw", polyMode, () => { setPolyMode(false); setPolyPoints([]); });
+  useOnlyOnePopup("dice", diceOpen, () => setDiceOpen(false));
+  useOnlyOnePopup("menu", menuOpen, () => setMenuOpen(false));
   const [polyStroke, setPolyStroke] = useState("#c0392b");
   const [polyFill, setPolyFill] = useState("#e74c3c");
+  const [polyOpacity, setPolyOpacity] = useState(60); // fill opacity in %, 0 = no fill
+  const [polyFx, setPolyFx] = useState(""); // spell effect of new shapes ("" = none)
+  const [polyFxMode, setPolyFxMode] = useState("burst");
+  const [polyShape, setPolyShape] = useState<ShapeKind>("polygon"); // what a drag / taps draw
+  const [shapeDraft, setShapeDraft] = useState<{ ax: number; ay: number; bx: number; by: number; free: boolean } | null>(null);
   const [polyNoStroke, setPolyNoStroke] = useState(false); // transparent border
   const [polyNoFill, setPolyNoFill] = useState(false); // transparent fill (never both)
   const [selectedDrawing, setSelectedDrawing] = useState<string | null>(null);
@@ -310,6 +411,7 @@ export default function Game({ init }: { init: Init }) {
   const [charge, setCharge] = useState<{ x: number; y: number } | null>(null); // the growing ring while holding
 
   const [newSave, setNewSave] = useState(true); // also save new tokens to the library
+  const [newSheet, setNewSheet] = useState(true); // also create a character sheet for the new token
   const [thumbTick, setThumbTick] = useState(0);
   const thumbsTried = useRef(new Set<string>());
   const thumbBusy = useRef(false);
@@ -347,11 +449,18 @@ export default function Game({ init }: { init: Init }) {
   const clearTimer = useRef<number | undefined>(undefined);
 
   const players = members.filter((m) => m.role === "player");
+  // Each player has a colour (the GM picks it in the Invite tab): the ring of their tokens and their 3D dice
+  const memberColor = (id: string) => members.find((m) => m.id === id)?.color ?? "#ffffff";
+  const membersRef = useRef(members);
+  membersRef.current = members;
   const mine = Object.values(tokens).find((t) => t.ownerId === me.id);
   const ownTokens = Object.values(tokens).filter((t) => t.ownerId === me.id);
   const ownerName = (id: string | null) => (id === null ? "GM" : members.find((m) => m.id === id)?.name ?? "?");
   // Lowest layer first, so higher layers are drawn on top
   const byLayer = [...Object.values(tokens)].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+
+  // a sheet's "Select class" / "Level up": show the Library tab (its class browser takes the request)
+  useEffect(() => onClassRequest(() => { setTab("library"); setOpen(true); }), []);
 
   // ---------- panel ----------
   const openTab = (t: Tab) => {
@@ -376,7 +485,7 @@ export default function Game({ init }: { init: Init }) {
   const hasSheets = sheets.engine !== "default";
   const sheetsTab: Tab[] = hasSheets ? ["sheets"] : [];
   const tabs: Tab[] = isGm
-    ? ["chat", "initiative", "tokens", ...sheetsTab, "library", "invite", "settings"]
+    ? ["chat", "initiative", "tokens", "library", "invite", "settings"] // sheets are in the Tokens tab
    : ["token", ...sheetsTab, ...(hasSheets ? (["library"] as Tab[]) : []), "chat", "initiative"];
 
 
@@ -384,6 +493,7 @@ export default function Game({ init }: { init: Init }) {
   useEffect(() => {
     if ((tab === "sheets" || (tab === "library" && !isGm)) && !hasSheets) setTab(isGm ? "tokens" : "token");
     if (!isGm && tab === "settings") setTab("token"); // players have no Settings tab
+    if (isGm && tab === "sheets") setTab("tokens"); // the GM finds sheets in the Tokens tab
 
   }, [tab, hasSheets, isGm]);
 
@@ -459,6 +569,14 @@ export default function Game({ init }: { init: Init }) {
     const cx = t.x + (t.size * CELL) / 2;
     const cy = t.y + (t.size * CELL) / 2;
     applyView({ x: w / 2 - cx * z, y: h / 2 - cy * z, z });
+  };
+  // Character sheets: which token of the open map follows a sheet, and "Find token" for it
+  const tokenOfSheet = (sheetId: string) => Object.values(tokens).find((t) => t.sheetId === sheetId)?.id;
+  const findSheetToken = (id: string) => {
+    const t = tokens[id];
+    if (!t) return;
+    setSelectedId(id);
+    centerOn(t);
   };
 
   // Starting view: your own token, else the whole map if it has a picture, else the top-left
@@ -576,11 +694,27 @@ export default function Game({ init }: { init: Init }) {
         setPolyMode(false);
         setPolyPoints([]);
         setSelectedDrawing(null);
+        return;
+      }
+      // Delete / Backspace: delete the selected drawing (not while typing in a box)
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+      if ((e.key === "Delete" || e.key === "Backspace") && !typing && !polyMode && selectedDrawing) {
+        e.preventDefault();
+        socket.emit("drawingDelete", { id: selectedDrawing });
+        setSelectedDrawing(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [polyActive]);
+  }, [polyActive, polyMode, selectedDrawing]);
+  // Esc: stop placing a note
+  useEffect(() => {
+    if (!noteDraft) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setNoteDraft(null);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [noteDraft]);
 
   useEffect(() => {
     panToRef.current = panTo;
@@ -657,6 +791,7 @@ export default function Game({ init }: { init: Init }) {
     socket.on("maps", (d: MapsPayload) => {
       setMaps(d.maps);
       setActiveMapId(d.activeMapId);
+      setPlayerMapId((d as { playerMapId?: string }).playerMapId ?? d.activeMapId);
       setTier(d.tier);
     });
     socket.on("library", setLibrary);
@@ -691,6 +826,9 @@ export default function Game({ init }: { init: Init }) {
     );
     socket.on("drawingAdded", (d: Drawing) => setDrawings((all) => [...all, d]));
     socket.on("drawingRemoved", (id: string) => setDrawings((all) => all.filter((d) => d.id !== id)));
+    const onDrawingFx = ({ id, fx: f, fxMode }: { id: string; fx: string | null; fxMode: string | null }) =>
+      setDrawings((all) => all.map((d) => (d.id === id ? { ...d, fx: f, fxMode } : d)));
+    socket.on("drawingFx", onDrawingFx);
     socket.on("drawingMoved", ({ id, points }: { id: string; points: [number, number][] }) =>
       setDrawings((all) => all.map((d) => (d.id === id ? { ...d, points } : d)))
     );
@@ -710,6 +848,15 @@ export default function Game({ init }: { init: Init }) {
           try {
             window.clearTimeout(clearTimer.current);
             box.clearDice?.();
+            // the dice take the colour of the player who rolled
+            const col = membersRef.current.find((x) => x.id === m.fromId)?.color;
+            if (col && box.updateConfig) {
+              try {
+                await box.updateConfig({ theme_customColorset: diceColors(col) });
+              } catch (err) {
+                console.warn("dice colour not changed", err);
+              }
+            }
             const notation = `${r.rolls.length}d${r.sides}@${r.rolls.join(",")}`;
             await Promise.race([box.roll(notation), new Promise((res) => setTimeout(res, 6000))]);
             clearTimer.current = window.setTimeout(() => diceRef.current?.clearDice?.(), 3000);
@@ -758,6 +905,7 @@ export default function Game({ init }: { init: Init }) {
       socket.off("drawingAdded");
       socket.off("drawingRemoved");
       socket.off("drawingMoved");
+      socket.off("drawingFx", onDrawingFx);
             socket.off("pinged");
       socket.off("chat");
     };
@@ -804,8 +952,23 @@ export default function Game({ init }: { init: Init }) {
       points: polyPoints,
       stroke: polyNoStroke ? null : polyStroke,
       fill: polyNoFill ? null : polyFill,
+      opacity: polyOpacity,
+      ...(polyFx ? { fx: polyFx, fxMode: polyFxMode } : {}),
     });
     setPolyPoints([]); // drawing mode stays on for the next shape
+  };
+
+  // A square, circle or triangle from a drag: a = where the drag started, b = where it is now
+  const finishShape = (d: { ax: number; ay: number; bx: number; by: number; free: boolean }) => {
+    const pts = shapePoints(polyShape, d.ax, d.ay, d.bx, d.by, d.free);
+    if (pts.length < 3 || Math.hypot(d.bx - d.ax, d.by - d.ay) < 8) return; // a tap, not a drag
+    socket.emit("drawingAdd", {
+      points: pts,
+      stroke: polyNoStroke ? null : polyStroke,
+      fill: polyNoFill ? null : polyFill,
+      opacity: polyOpacity,
+      ...(polyFx ? { fx: polyFx, fxMode: polyFxMode } : {}),
+    });
   };
 
   // A tap adds a corner (snapped to the grid corners if "Snap to grid" is on). Tapping the first corner closes the shape.
@@ -928,6 +1091,23 @@ export default function Game({ init }: { init: Init }) {
       startPinch();
       return;
     }
+    // Placing a map effect: a tap puts it there, a drag pans the map as usual
+    if (fx.draft && isGm) {
+      gesture.current = { kind: "pan", sx: p.x, sy: p.y, vx: view.current.x, vy: view.current.y, moved: false, fxPlace: true };
+      return;
+    }
+    // Placing a note: a tap puts it there, a drag pans the map as usual
+    if (noteDraft && isGm) {
+      gesture.current = { kind: "pan", sx: p.x, sy: p.y, vx: view.current.x, vy: view.current.y, moved: false, place: true };
+      return;
+    }
+    // Square / circle / triangle: a drag draws it (hold Shift for a free rectangle / oval / triangle)
+    if (polyMode && isGm && polyShape !== "polygon") {
+      const a = toMap(p);
+      gesture.current = { kind: "shape", ax: a.x, ay: a.y };
+      setShapeDraft({ ax: a.x, ay: a.y, bx: a.x, by: a.y, free: false });
+      return;
+    }
     // Polygon drawing: a tap adds a corner, a drag pans the map as usual
     if (polyMode && isGm) {
       gesture.current = { kind: "pan", sx: p.x, sy: p.y, vx: view.current.x, vy: view.current.y, moved: false, poly: true };
@@ -956,11 +1136,23 @@ export default function Game({ init }: { init: Init }) {
     const el = (e.target as HTMLElement).closest("[data-token-id]") as HTMLElement | null;
     const t = el ? tokens[el.dataset.tokenId ?? ""] : undefined;
     if (t) setSelectedId(t.id); // a pressed token keeps its name visible
-    if (t && canMove(t)) {
+    if (t && canMove(t) && !t.locked) {
       const m = toMap(p);
       dragPos.current = null;
       gesture.current = { kind: "token", id: t.id, dx: m.x - t.x, dy: m.y - t.y, sx: p.x, sy: p.y, moved: false };
     } else {
+      // GM: a tap on a map effect's marker selects it
+      const fxEl = isGm ? (e.target as Element).closest("[data-fx-id]") : null;
+      if (fxEl) {
+        gesture.current = { kind: "pan", sx: p.x, sy: p.y, vx: view.current.x, vy: view.current.y, moved: false, fxId: fxEl.getAttribute("data-fx-id") ?? undefined };
+        return;
+      }
+      // A tap on a map note shows or hides its text
+      const noteEl = (e.target as Element).closest("[data-note-id]");
+      if (noteEl) {
+        gesture.current = { kind: "pan", sx: p.x, sy: p.y, vx: view.current.x, vy: view.current.y, moved: false, note: noteEl.getAttribute("data-note-id") ?? undefined };
+        return;
+      }
       // The GM can press a drawing: a tap selects it, a drag moves it
       const dEl = isGm ? (e.target as Element).closest("[data-drawing-id]") : null;
       const dr = dEl ? drawings.find((x) => x.id === dEl.getAttribute("data-drawing-id")) : undefined;
@@ -969,6 +1161,8 @@ export default function Game({ init }: { init: Init }) {
         gesture.current = { kind: "drawing", id: dr.id, sx: p.x, sy: p.y, ox: m0.x, oy: m0.y, orig: dr.points, moved: false };
         dragPoly.current = null;
         setSelectedDrawing(dr.id);
+        notes.deselect(); // only one thing selected at a time
+        fx.select(null);
         setSelectedId(null);
         setAction(null);
         return;
@@ -994,6 +1188,12 @@ export default function Game({ init }: { init: Init }) {
     const g = gesture.current;
     if (!g) return;
 
+    if (g.kind === "shape") {
+      const b = toMap(p);
+      const q = shapeEnd(g.ax, g.ay, b.x, b.y, snap);
+      setShapeDraft({ ax: g.ax, ay: g.ay, bx: q.x, by: q.y, free: false });
+      return;
+    }
     if (g.kind === "pinch") {
       if (pointers.current.size < 2) return;
       const [a, b] = [...pointers.current.values()];
@@ -1063,7 +1263,10 @@ export default function Game({ init }: { init: Init }) {
     pointers.current.delete(e.pointerId);
     clearPingTimers();
     const g = gesture.current;
-    if (g?.kind === "token") {
+    if (g?.kind === "shape") {
+      if (shapeDraft) finishShape(shapeDraft);
+      setShapeDraft(null);
+    } else if (g?.kind === "token") {
       finishToken();
     } else if (g?.kind === "drawing") {
       // Dropped a moved drawing: send its final place
@@ -1074,7 +1277,23 @@ export default function Game({ init }: { init: Init }) {
       const [p] = [...pointers.current.values()];
       gesture.current = { kind: "pan", sx: p.x, sy: p.y, vx: view.current.x, vy: view.current.y, moved: true };
     } else if (g?.kind === "pan" && !g.moved && !g.pinged) {
-      if (g.poly) {
+      if (g.fxPlace && fx.draft) {
+        const at = toMap({ x: g.sx, y: g.sy });
+        fx.addEmitter({ ...fx.draft, x: Math.round(at.x), y: Math.round(at.y) });
+        fx.setDraft(null);
+      } else if (g.fxId) {
+        fx.select(g.fxId);
+        setSelectedDrawing(null);
+        notes.deselect();
+      } else if (g.place && noteDraft) {
+        const at = toMap({ x: g.sx, y: g.sy });
+        notes.add({ ...noteDraft, x: Math.round(at.x), y: Math.round(at.y) });
+        setNoteDraft(null);
+      } else if (g.note) {
+        notes.toggle(g.note);
+        setSelectedDrawing(null); // only one thing selected at a time
+        fx.select(null);
+      } else if (g.poly) {
         addPolyPoint(toMap({ x: g.sx, y: g.sy })); // polygon drawing: a tap adds a corner
       } else if (g.tap) {
         setSelectedId(g.tap); // tap on a token you cannot move: show its name
@@ -1128,8 +1347,8 @@ export default function Game({ init }: { init: Init }) {
   const addToken = () => {
     const s = spawnPoint(newSize);
     socket.emit("addToken", {
-      label: newLabel, color: newColor, size: newSize, ownerId: newOwner || null,
-      hp: newHp, maxHp: newHp, x: s.x, y: s.y, hidden: newHidden, save: newSave,
+      label: newLabel, color: "#9e9e9e", size: newSize, ownerId: newOwner || null,
+     hp: newHp, maxHp: newHp, x: s.x, y: s.y, hidden: newHidden, save: newSave, sheet: hasSheets && newSheet,
     });
     setNewLabel("");
   };
@@ -1224,8 +1443,13 @@ export default function Game({ init }: { init: Init }) {
 
   const openMap = (m: MapSummary) => {
     if (m.id === activeMapId) return;
-    if (!window.confirm(`Switch everyone to "${m.name}" now? Players will see this map right away.`)) return;
     socket.emit("activateMap", m.id);
+  };
+
+  // GM: move all players to this map (it opens for the GM too)
+  const pullPlayers = (m: MapSummary) => {
+    if (!window.confirm(`Move all players to "${m.name}" now?`)) return;
+    socket.emit("pullPlayers", m.id);
   };
 
   const deleteMap = (m: MapSummary) => {
@@ -1415,7 +1639,7 @@ export default function Game({ init }: { init: Init }) {
     : "linear-gradient(#0002 1px, transparent 1px), linear-gradient(90deg, #0002 1px, transparent 1px)";
 
   const status = busy ? (
-    <div style={{ fontSize: 13, color: "#555", marginTop: 6 }}>{busy}</div>
+    <div style={{ fontSize: 13, color: "var(--vtt-subtext, #555)", marginTop: 6 }}>{busy}</div>
   ) : uploadError ? (
     <div style={{ fontSize: 13, color: "#c0392b", marginTop: 6 }}>{uploadError}</div>
   ) : null;
@@ -1428,22 +1652,27 @@ export default function Game({ init }: { init: Init }) {
     ) : null;
 
   // Rotate and flip buttons (only for tokens that have a picture)
-  const lookControls = (t: Token) =>
+  // Rotate (45 degrees at a time), the degree number (click it to turn back to 0) and flip: only for tokens that have a picture
+  const lookButtons = (t: Token) =>
     t.image ? (
-      <div style={{ ...row, marginTop: 6 }}>
-        <button onClick={() => look(t, { rot: (t.rot ?? 0) - ROTATE_STEP })} title="Rotate left">↺</button>
-        <span style={{ fontSize: 12, minWidth: 36, textAlign: "center" }}>{t.rot ?? 0}°</span>
-        <button onClick={() => look(t, { rot: (t.rot ?? 0) + ROTATE_STEP })} title="Rotate right">↻</button>
+      <>
+        <button onClick={() => look(t, { rot: (t.rot ?? 0) + ROTATE_STEP })} title="Rotate 45° clockwise">↻</button>
+        <button
+          onClick={() => look(t, { rot: 0 })} title="Click to turn the picture back to 0°"
+          style={{ fontSize: 12, minWidth: 40 }}
+        >
+          {t.rot ?? 0}°
+        </button>
         <button onClick={() => look(t, { flip: !t.flip })}>Flip</button>
-        <button onClick={() => look(t, { rot: 0, flip: false })}>Reset</button>
-      </div>
+      </>
     ) : null;
+  const lookControls = (t: Token) => (t.image ? <div style={{ ...row, marginTop: 6 }}>{lookButtons(t)}</div> : null);
 
   const showInfo = (t: Token) => showNames || t.id === hoverId || t.id === selectedId;
 
   const show = (t: Tab): CSSProperties => ({ display: tab === t ? "block" : "none" });
   const cardStyle = (id: string): CSSProperties => ({
-    border: id === selectedId ? "2px solid #f1c40f" : "1px solid #ddd",
+    border: id === selectedId ? "2px solid #f1c40f" : "1px solid var(--vtt-border, #ddd)",
     borderRadius: 8, padding: 10, marginBottom: 8,
   });
 
@@ -1594,7 +1823,7 @@ export default function Game({ init }: { init: Init }) {
                       />
                     )}
                     <polygon
-                      points={pts} fill={d.fill ?? "none"} stroke={d.stroke ?? "none"}
+                      points={pts} fill={d.fill ?? "none"} fillOpacity={(d.opacity ?? 100) / 100} stroke={d.stroke ?? "none"}
                       strokeLinejoin="round" style={{ strokeWidth: sc(3) }}
                     />
                     {isGm && (
@@ -1609,6 +1838,12 @@ export default function Game({ init }: { init: Init }) {
             </svg>
           )}
 
+          <MapNotesLayer api={notes} sc={sc} />
+          <FxLayer
+            api={fx} drawings={drawings} tokens={tokens} reduce={weather.reduce} ftPerSquare={measure.ftPerSquare}
+            getView={() => ({ ...view.current, w: viewportRef.current?.clientWidth ?? 0, h: viewportRef.current?.clientHeight ?? 0 })}
+          />
+          {isGm && <FxHandles api={fx} sc={sc} />}
           {/* token pictures, drawn in layer order */}
           {byLayer.map((t) => (
             <div
@@ -1616,7 +1851,7 @@ export default function Game({ init }: { init: Init }) {
               data-token-id={t.id}
               style={{
                 position: "absolute", left: t.x, top: t.y, width: t.size * CELL, height: t.size * CELL,
-                zIndex: t.z ?? 0, opacity: t.hidden ? 0.45 : 1, cursor: canMove(t) ? "pointer" : "default",
+                zIndex: t.z ?? 0, opacity: t.hidden ? 0.45 : fx.tokenFx[t.id]?.list.includes("invisible") ? 0.6 : 1, cursor: canMove(t) && !t.locked ? "pointer" : "default",
                 transition: tweenCss(t.id),
                 animation: shaking[t.id] ? "vttShake 0.4s ease-in-out" : undefined,
               }}
@@ -1624,11 +1859,11 @@ export default function Game({ init }: { init: Init }) {
               <div
                 style={{
                   width: "100%", height: "100%", borderRadius: t.image ? 0 : "50%", boxSizing: "border-box",
-                  background: t.image ? `url(${t.image}) center / contain no-repeat` : t.color,
+                  background: t.image ? `url(${t.image}) center / contain no-repeat` : "#9e9e9e",
                   border: t.image
                     ? "none"
                     : `3px ${t.hidden ? "dashed" : "solid"} ${
-                        t.ownerId === null ? "#222" : t.ownerId === me.id ? "#f1c40f" : "#fff"
+                        t.ownerId === null ? "#222" : memberColor(t.ownerId)
                       }`,
                                    outline:
                     initiative.active && t.id === initiative.current
@@ -1645,6 +1880,8 @@ export default function Game({ init }: { init: Init }) {
               />
             </div>
           ))}
+
+          <EmoteLayer tokens={byLayer} emotes={fx.emotes} />
 
           {/* names and HP bars: only for the hovered / selected token (or all, if chosen) */}
           {byLayer.filter(showInfo).map((t) => (
@@ -1683,6 +1920,34 @@ export default function Game({ init }: { init: Init }) {
               )}
             </div>
           ))}
+          {/* the token toolbar under the selected token (GM: everything; a player: turn / flip their own) */}
+          {selectedToken && (isGm || selectedToken.ownerId === me.id) && (
+            <TokenToolbar
+              token={selectedToken} isGm={isGm} busy={!!busy} players={players} transition={tweenCss(selectedToken.id)}
+              inLibrary={library.some((s) => s.fromTokenId === selectedToken.id)}
+              sheetLink={hasSheets ? <SheetLinkSelect api={sheets} tokenId={selectedToken.id} sheetId={selectedToken.sheetId} /> : undefined}
+              update={(p) => update(selectedToken.id, p)}
+              look={(p) => look(selectedToken, p)}
+              setSize={(size) => (isGm ? update(selectedToken.id, { size }) : socket.emit("setLook", { id: selectedToken.id, size }))}
+              effects={fx.tokenFx[selectedToken.id]}
+              setEffects={(e) => fx.setTokenFx(selectedToken.id, e)}
+              emote={(e) => fx.setEmote(selectedToken.id, e)}
+              activeEmote={fx.emotes[selectedToken.id]}
+              previewRot={(rot) => setTokens((all) => (all[selectedToken.id] ? { ...all, [selectedToken.id]: { ...all[selectedToken.id], rot } } : all))}
+              reorder={(op) => socket.emit("reorder", { id: selectedToken.id, op })}
+              pickImage={() => {
+                tokenUploadId.current = selectedToken.id;
+                tokenFileRef.current?.click();
+              }}
+              clearImage={() => socket.emit("clearTokenImage", selectedToken.id)}
+              saveToLibrary={() => saveToLibrary(selectedToken)}
+              remove={() => {
+                socket.emit("removeToken", selectedToken.id);
+                setSelectedId(null);
+              }}
+              close={() => setSelectedId(null)}
+            />
+          )}
           {/* temporary ammo tokens in flight */}
           {shots.map((s) => {
             const a = AMMO_TYPES.find((x) => x.id === s.ammo);
@@ -1715,6 +1980,31 @@ export default function Game({ init }: { init: Init }) {
               {rulerSvg}
             </svg>
           )}
+          {/* the square / circle / triangle being dragged */}
+          {isGm && polyMode && shapeDraft && (
+            <svg
+              width={map.w} height={map.h}
+              style={{ position: "absolute", left: 0, top: 0, overflow: "visible", pointerEvents: "none", zIndex: 99996 }}
+            >
+              <polygon
+                points={shapePoints(polyShape, shapeDraft.ax, shapeDraft.ay, shapeDraft.bx, shapeDraft.by, shapeDraft.free).map((q) => `${q[0]},${q[1]}`).join(" ")}
+                fill={polyNoFill ? "none" : polyFill} fillOpacity={polyOpacity / 100}
+                stroke={polyNoStroke ? "#7f8c8d" : polyStroke} strokeDasharray={polyNoStroke ? "6 4" : undefined}
+                strokeLinejoin="round" style={{ strokeWidth: sc(3) }}
+              />
+              <line
+                x1={shapeDraft.ax} y1={shapeDraft.ay} x2={shapeDraft.bx} y2={shapeDraft.by}
+                stroke="#222" strokeDasharray="4 4" style={{ strokeWidth: sc(1.5) }}
+              />
+              {dot(shapeDraft.ax, shapeDraft.ay, "#d4380d")}
+              <text x={shapeDraft.bx} y={shapeDraft.by} dy="-0.8em" textAnchor="middle" style={labelStyle}>
+                {(() => {
+                  const ft = Math.round(Math.hypot(shapeDraft.bx - shapeDraft.ax, shapeDraft.by - shapeDraft.ay) * ftPerPx);
+                  return polyShape === "circle" ? `${ft} ft radius` : polyShape === "square" ? `${ft} ft cube` : `${ft} ft cone`;
+                })()}
+              </text>
+            </svg>
+          )}
           {/* the polygon being drawn */}
           {isGm && polyMode && polyPoints.length > 0 && (
             <svg
@@ -1724,7 +2014,7 @@ export default function Game({ init }: { init: Init }) {
               {polyPoints.length >= 3 && (
                 <polygon
                   points={polyPoints.map((q) => `${q[0]},${q[1]}`).join(" ")}
-                  fill={polyNoFill ? "none" : polyFill} fillOpacity={0.3} stroke="none"
+                  fill={polyNoFill ? "none" : polyFill} fillOpacity={polyOpacity / 100} stroke="none"
                 />
               )}
               <polyline
@@ -1797,7 +2087,7 @@ export default function Game({ init }: { init: Init }) {
         {/* 3D dice are drawn over the visible area, not the whole map; clicks pass through */}
         {createPortal(<div id="dice-layer" style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: 200 }} />, document.body)}    
       </div>
-
+      <WeatherLayer weather={weather.state} reduce={weather.reduce} />
       {/* ---------- ruler buttons and dice button ---------- */}
       <div style={{ position: "absolute", top: 62, left: 12, zIndex: 95, display: "flex", flexDirection: "column", gap: 8 }}>
         {RULER_BUTTONS.map((b) => {
@@ -1869,24 +2159,48 @@ export default function Game({ init }: { init: Init }) {
           </button>
         )}
       
-
+      {isGm && <MapNotesButton api={notes} floating={floating} draft={noteDraft} setDraft={setNoteDraft} />}
+      {isGm && <FxButton api={fx} floating={floating} />}
+      {isGm && <GroupRollButton floating={floating} />}
+      <WeatherButton api={weather} isGm={isGm} floating={floating} />
       {/* ---------- a drawing is selected (GM) ---------- */}
       {isGm && !polyMode && selectedDrawing && drawings.some((d) => d.id === selectedDrawing) && (
         <div
           style={{
             ...floating, position: "absolute", top: 12, left: 62, zIndex: 100, padding: "8px 10px", fontSize: 13,
-            display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap",
+            display: "flex", gap: 8, alignItems: "center", flexWrap: "nowrap",
           }}
         >
-          <span>Drawing selected</span>
+          <span style={{ whiteSpace: "nowrap" }}>Drawing selected</span>
+          {(() => {
+            const d = drawings.find((x) => x.id === selectedDrawing) as (Drawing & { fx?: string | null; fxMode?: string | null }) | undefined;
+            if (!d) return null;
+            const cur = d.fx ?? "";
+            const mode = d.fxMode === "lasting" ? "lasting" : "burst";
+            return (
+              <>
+                <select value={cur} title="Spell effect" onChange={(e) => fx.setDrawingFx(d.id, e.target.value || null, mode)}>
+                  <option value="">No effect</option>
+                  {AREA_FX.map((f) => <option key={f.id} value={f.id}>{f.icon} {f.label}</option>)}
+                </select>
+                {cur && (
+                  <select value={mode} title="Burst: plays once. Lasting: keeps playing." onChange={(e) => fx.setDrawingFx(d.id, cur, e.target.value)}>
+                    <option value="burst">Burst</option>
+                    <option value="lasting">Lasting</option>
+                  </select>
+                )}
+                {cur && <button onClick={() => fx.play(d.id)} title="Play the effect again for everybody">▶ Play</button>}
+              </>
+            );
+          })()}
           <button
             onClick={() => {
               socket.emit("drawingDelete", { id: selectedDrawing });
               setSelectedDrawing(null);
             }}
-            style={{ color: "#c0392b" }}
+            style={{ color: "#c0392b", lineHeight: 0 }} title="Delete drawing (Delete / Backspace key)" aria-label="Delete drawing"
           >
-            Delete drawing
+            <TrashIcon title="Delete drawing (Delete / Backspace key)" />
           </button>
           <button onClick={() => setSelectedDrawing(null)}>Close</button>
         </div>
@@ -1945,7 +2259,38 @@ export default function Game({ init }: { init: Init }) {
             display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap",
           }}
         >
-          <span>Tap the map to add corners. Tap the first corner to close. Drag to pan.</span>
+          <span style={{ display: "inline-flex", gap: 4 }}>
+            {SHAPES.map((s) => (
+              <button
+                key={s.id} title={s.label} aria-label={s.label} aria-pressed={polyShape === s.id}
+                onClick={() => { setPolyShape(s.id); setPolyPoints([]); }}
+                style={{
+                  width: 32, height: 28, padding: 0, cursor: "pointer", borderRadius: 4, display: "inline-flex", alignItems: "center", justifyContent: "center",
+                  border: polyShape === s.id ? "2px solid #f1c40f" : "1px solid var(--vtt-border, #bbb)",
+                  background: polyShape === s.id ? "#f1c40f33" : "transparent", color: "inherit",
+                }}
+              >
+                <svg viewBox="0 0 24 24" width={18} height={18} aria-hidden><path d={s.icon} fill="currentColor" /></svg>
+              </button>
+            ))}
+          </span>
+          <label style={{ display: "flex", alignItems: "center", gap: 4 }} title="Spell effect: moving particles inside the shape">
+            Effect
+            <select value={polyFx} onChange={(e) => setPolyFx(e.target.value)}>
+              <option value="">None</option>
+              {AREA_FX.map((f) => <option key={f.id} value={f.id}>{f.icon} {f.label}</option>)}
+            </select>
+            {polyFx && (
+              <select value={polyFxMode} onChange={(e) => setPolyFxMode(e.target.value)} title={FX_MODES.find((m) => m.id === polyFxMode)?.hint}>
+                {FX_MODES.map((m) => <option key={m.id} value={m.id} title={m.hint}>{m.label}</option>)}
+              </select>
+            )}
+          </label>
+          <span>
+            {polyShape === "polygon"
+              ? "Tap the map to add corners. Tap the first corner to close. Drag to pan."
+              : "Press where it starts and drag: it grows toward the drag. The size is shown in feet."}
+          </span>
           <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
             Border
             <input type="color" value={polyStroke} disabled={polyNoStroke} onChange={(e) => setPolyStroke(e.target.value)} />
@@ -1959,10 +2304,15 @@ export default function Game({ init }: { init: Init }) {
             Fill
             <input type="color" value={polyFill} disabled={polyNoFill} onChange={(e) => setPolyFill(e.target.value)} />
             <input
-              type="checkbox" checked={polyNoFill} disabled={polyNoStroke}
-              onChange={(e) => setPolyNoFill(e.target.checked)}
+              type="range" min={polyNoStroke ? 5 : 0} max={100} step={5} value={polyOpacity} style={{ width: 90 }}
+              title="Fill opacity (0% = no fill)" aria-label="Fill opacity"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setPolyOpacity(v);
+                setPolyNoFill(v === 0);
+              }}
             />
-            transparent
+            <span style={{ minWidth: 34, textAlign: "right" }}>{polyOpacity}%</span>
           </label>
           <button disabled={polyPoints.length < 3} onClick={finishPolygon}>Finish</button>
           <button disabled={polyPoints.length === 0} onClick={() => setPolyPoints((pts) => pts.slice(0, -1))}>
@@ -2008,7 +2358,7 @@ export default function Game({ init }: { init: Init }) {
           <div>
             <b>{init.campaign.name}</b>
           </div>
-          <div style={{ fontSize: 12, color: "#555", marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: "var(--vtt-subtext, #555)", marginTop: 2 }}>
             {me.name} ({isGm ? "GM" : "player"}){" "}
             <button onClick={signOut}>Sign out</button>
           </div>
@@ -2067,7 +2417,7 @@ export default function Game({ init }: { init: Init }) {
           }}
         >
           <div style={{ fontWeight: 700, fontSize: 17 }}>Roll initiative!</div>
-          <div style={{ fontSize: 12, color: "#555", marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: "var(--vtt-subtext, #555)", marginTop: 2 }}>
             The GM started initiative. Roll a d{initiative.die} for your token{myPending.length > 1 ? "s" : ""}.
           </div>
           {myPending.map((e) => {
@@ -2079,7 +2429,7 @@ export default function Game({ init }: { init: Init }) {
                   style={{
                     width: 26, height: 26, flex: "none", border: "1px solid #bbb",
                     borderRadius: t.image ? 4 : "50%",
-                    background: t.image ? `url(${t.image}) center / contain no-repeat` : t.color,
+                    background: t.image ? `url(${t.image}) center / contain no-repeat` : "#9e9e9e",
                   }}
                 />
                 <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -2121,11 +2471,11 @@ export default function Game({ init }: { init: Init }) {
             {myTurn ? "Your turn: " : "Now: "}
             <b>{turnName(initiative.current)}</b>
           </span>
-          <span style={{ color: "#555" }}>Next: {turnName(initiative.next)}</span>
+          <span style={{ color: "var(--vtt-subtext, #555)" }}>Next: {turnName(initiative.next)}</span>
         </div>
       )}
       {/* the character sheet window: here, outside the side panel, so it works with the panel minimized */}
-  <SheetWindowHost api={sheets} isGm={isGm} />
+  <SheetWindowHost api={sheets} isGm={isGm} members={members} tokenOf={tokenOfSheet} onFind={findSheetToken} />
   {/* ---------- dice result popup (drawn above everything, see RollPopup.tsx) ---------- */}
   <RollPopup popup={rollPopup} narrow={narrow} onClose={() => setRollPopup(null)} />
       
@@ -2142,7 +2492,7 @@ export default function Game({ init }: { init: Init }) {
             onClick={(e) => e.stopPropagation()}
             style={{ ...floating, width: 320, maxWidth: "100%", maxHeight: "70%", display: "flex", flexDirection: "column" }}
           >
-            <div style={{ ...row, padding: "10px 12px", borderBottom: "1px solid #ddd" }}>
+            <div style={{ ...row, padding: "10px 12px", borderBottom: "1px solid var(--vtt-border, #ddd)" }}>
               <img src={pickerAction.src} alt="" width={22} height={22} style={{ mixBlendMode: "multiply" }} />
               <b style={{ flex: 1 }}>{pickerAction.label}</b>
               <button onClick={closePicker} aria-label="Close">✕</button>
@@ -2150,7 +2500,7 @@ export default function Game({ init }: { init: Init }) {
 
             {needAmmo ? (
               <>
-                <div style={{ padding: "8px 12px 0", fontSize: 12, color: "#777" }}>
+                <div style={{ padding: "8px 12px 0", fontSize: 12, color: "var(--vtt-subtext, #777)" }}>
                   {pickerSource.label}: choose the ammo
                 </div>
                 <div style={{ padding: 8 }}>
@@ -2161,7 +2511,7 @@ export default function Game({ init }: { init: Init }) {
                       style={{
                         display: "flex", width: "100%", alignItems: "center", gap: 10, textAlign: "left",
                         padding: "8px 10px", marginBottom: 4, cursor: "pointer",
-                        border: "1px solid #ddd", borderRadius: 8, background: "#fff",
+                        border: "1px solid var(--vtt-border, #ddd)", borderRadius: 8, background: "transparent", color: "inherit",
                       }}
                     >
                       <img src={a.src} alt="" width={28} height={28} style={{ mixBlendMode: "multiply" }} />
@@ -2172,11 +2522,11 @@ export default function Game({ init }: { init: Init }) {
               </>
             ) : (
               <>
-                <div style={{ padding: "8px 12px 0", fontSize: 12, color: "#777" }}>
+                <div style={{ padding: "8px 12px 0", fontSize: 12, color: "var(--vtt-subtext, #777)" }}>
                   {pickerSource.label}: choose a target{pickerAmmo ? ` (${pickerAmmo.label})` : ""}
                 </div>
                 <div style={{ overflowY: "auto", padding: 8 }}>
-                  {targets.length === 0 && <div style={{ color: "#777", padding: 8 }}>There are no other tokens.</div>}
+                  {targets.length === 0 && <div style={{ color: "var(--vtt-subtext, #777)", padding: 8 }}>There are no other tokens.</div>}
                   {targets.map((t) => (
                     <button
                       key={t.id}
@@ -2184,7 +2534,7 @@ export default function Game({ init }: { init: Init }) {
                       style={{
                         display: "flex", width: "100%", alignItems: "center", gap: 8, textAlign: "left",
                         padding: "8px 10px", marginBottom: 4, cursor: "pointer",
-                        border: "1px solid #ddd", borderRadius: 8, background: "#fff",
+                        border: "1px solid var(--vtt-border, #ddd)", borderRadius: 8, background: "transparent", color: "inherit",
                       }}
                     >
                       <span
@@ -2197,7 +2547,7 @@ export default function Game({ init }: { init: Init }) {
                         {t.label}
                         {t.hidden ? " (hidden)" : ""}
                       </span>
-                      <span style={{ fontSize: 11, color: "#777" }}>{ownerName(t.ownerId)}</span>
+                      <span style={{ fontSize: 11, color: "var(--vtt-subtext, #777)" }}>{ownerName(t.ownerId)}</span>
                     </button>
                   ))}
                 </div>
@@ -2207,7 +2557,7 @@ export default function Game({ init }: { init: Init }) {
         </div>
       )}
       {/* ---------- token action buttons: shown while one of your tokens is selected ---------- */}
-      {actionToken && (
+      {actionToken && isGm && (
         <div
           style={{
             position: "absolute", left: 0, right: open && !narrow ? PANEL_W + 12 : 0,
@@ -2240,21 +2590,61 @@ export default function Game({ init }: { init: Init }) {
         </div>
       )}
 
-      {/* ---------- GM dock (panel minimized) ---------- */}
+      {/* ---------- tab dock (panel minimized): a column on the right; on phones one menu button that fans out ---------- */}
       {!open && (
-        <div
-          style={{
-            position: "absolute", right: 12, bottom: 12, zIndex: 90, display: "flex", gap: 6,
-            flexWrap: "wrap", justifyContent: "flex-end", maxWidth: "calc(100% - 24px)",
-          }}
-        >
-          {tabs.map((t) => (
-            <IconTab
-              key={t} id={t} variant="dock" size={24}
-              badge={t === "chat" ? unread : 0} onClick={() => openTab(t)}
-            />
-          ))}
-        </div>
+        narrow ? (
+          <div
+            style={{
+              position: "absolute", right: 12, bottom: 12, zIndex: 90, display: "flex", flexDirection: "column-reverse",
+              alignItems: "flex-end", gap: 6,
+            }}
+          >
+            <button
+              onClick={() => setDockOpen((v) => !v)} title="Menu" aria-label="Menu" aria-expanded={dockOpen}
+              style={{
+                ...floating, position: "relative", width: 48, height: 48, borderRadius: "50%", padding: 0,
+                cursor: "pointer", fontSize: 22,
+              }}
+            >
+              {dockOpen ? "\u2715" : "\u2630"}
+              {!dockOpen && unread ? (
+                <span
+                  style={{
+                    position: "absolute", top: 0, right: 0, background: "#e74c3c", color: "#fff", borderRadius: 9,
+                    fontSize: 10, minWidth: 16, height: 16, lineHeight: "16px", textAlign: "center",
+                  }}
+                >
+                  {unread}
+                </span>
+              ) : null}
+            </button>
+            {dockOpen &&
+              [...tabs].reverse().map((t) => (
+                <IconTab
+                  key={t} id={t} variant="dock" size={24}
+                  badge={t === "chat" ? unread : 0}
+                  onClick={() => {
+                    setDockOpen(false);
+                    openTab(t);
+                  }}
+                />
+              ))}
+          </div>
+        ) : (
+          <div
+            style={{
+              position: "absolute", right: 12, bottom: 12, zIndex: 90, display: "flex", flexDirection: "column",
+              flexWrap: "wrap", alignContent: "flex-end", gap: 6, maxHeight: "calc(100% - 24px)",
+            }}
+          >
+            {tabs.map((t) => (
+              <IconTab
+                key={t} id={t} variant="dock" size={24}
+                badge={t === "chat" ? unread : 0} onClick={() => openTab(t)}
+              />
+            ))}
+          </div>
+        )
       )}
 
       {/* ---------- first-time hint for players ---------- */}
@@ -2289,11 +2679,11 @@ export default function Game({ init }: { init: Init }) {
         <div
           style={{
             position: "absolute", zIndex: 90, display: "flex", flexDirection: "column",
-            background: "#fff", border: "1px solid #bbb", boxShadow: "0 6px 24px #0005",
+            background: "var(--vtt-bg, #fff)", border: "1px solid var(--vtt-border, #bbb)", color: "var(--vtt-text, #222)", boxShadow: "0 6px 24px #0005",
             borderRadius: 10, ...panelPos,
           }}
         >
-                    <div style={{ display: "flex", alignItems: "stretch", gap: 2, padding: "8px 8px 0", borderBottom: "1px solid #ddd" }}>
+                    <div style={{ display: "flex", alignItems: "stretch", gap: 2, padding: "8px 8px 0", borderBottom: "1px solid var(--vtt-border, #ddd)" }}>
             {tabs.map((t) => (
               <IconTab
                 key={t} id={t} variant="tab" size={22} stretch active={tab === t}
@@ -2303,7 +2693,7 @@ export default function Game({ init }: { init: Init }) {
             <button
               onClick={() => setOpen(false)}
               title="Minimize"
-              style={{ flex: "none", width: 36, border: "none", background: "transparent", cursor: "pointer", fontSize: 16 }}
+              style={{ flex: "none", width: 36, border: "none", background: "transparent", color: "var(--vtt-text, #222)", cursor: "pointer", fontSize: 16 }}
             >
               –
             </button>
@@ -2332,7 +2722,7 @@ export default function Game({ init }: { init: Init }) {
                   <div>
                     Now: <b>{initiative.current ? turnName(initiative.current) : "turns not started"}</b>
                   </div>
-                  <div style={{ color: "#555" }}>Next: {turnName(initiative.next)}</div>
+                  <div style={{ color: "var(--vtt-subtext, #555)" }}>Next: {turnName(initiative.next)}</div>
                 </div>
               )}
 
@@ -2343,6 +2733,18 @@ export default function Game({ init }: { init: Init }) {
                       {initiative.active ? "Restart initiative" : "Start initiative"}
                     </button>
                     <button onClick={endInitiative} disabled={!initiative.active}>End initiative</button>
+                    {initiative.active && (() => {
+                      // GM tokens (NPCs / monsters) in the list that have no value yet
+                      const todo = initiative.entries.filter((e) => e.value === null && tokens[e.tokenId]?.ownerId === null).length;
+                      return (
+                        <button
+                          onClick={() => socket.emit("initiativeRollGm")} disabled={todo === 0}
+                          title="Roll initiative for every GM token (NPC / monster) that has no value yet. Players roll their own."
+                        >
+                          Roll for GM tokens{todo ? ` (${todo})` : ""}
+                        </button>
+                      );
+                    })()}
                   </div>
                   {initiative.active && (
                     <div style={{ ...row, marginTop: 8 }}>
@@ -2358,7 +2760,7 @@ export default function Game({ init }: { init: Init }) {
               )}
 
               {!initiative.active && (
-                <div style={{ fontSize: 12, color: "#777", marginTop: 8 }}>
+                <div style={{ fontSize: 12, color: "var(--vtt-subtext, #777)", marginTop: 8 }}>
                   {isGm
                     ? "Start initiative to list every token on this map and ask the players to roll. Choose the dice in Settings."
                     : "The GM has not started initiative."}
@@ -2366,7 +2768,7 @@ export default function Game({ init }: { init: Init }) {
               )}
 
               {initiative.active && initRows.length === 0 && (
-                <div style={{ fontSize: 13, color: "#777", marginTop: 8 }}>No tokens in the list.</div>
+                <div style={{ fontSize: 13, color: "var(--vtt-subtext, #777)", marginTop: 8 }}>No tokens in the list.</div>
               )}
 
               {initiative.active &&
@@ -2379,7 +2781,7 @@ export default function Game({ init }: { init: Init }) {
                     <div
                       key={e.tokenId}
                       style={{
-                        ...row, flexWrap: "nowrap", borderTop: "1px solid #eee", marginTop: 6, paddingTop: 6,
+                        ...row, flexWrap: "nowrap", borderTop: "1px solid var(--vtt-border, #eee)", marginTop: 6, paddingTop: 6,
                         background: isNow ? "#fff3b0" : isNext ? "#e8f3ff" : mineRow ? "#fff9e0" : undefined,
                       }}
                     >
@@ -2387,7 +2789,7 @@ export default function Game({ init }: { init: Init }) {
                         style={{
                           width: 26, height: 26, flex: "none", border: "1px solid #bbb",
                           borderRadius: t.image ? 4 : "50%",
-                          background: t.image ? `url(${t.image}) center / contain no-repeat` : t.color,
+                          background: t.image ? `url(${t.image}) center / contain no-repeat` : "#9e9e9e",
                         }}
                       />
                       <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -2430,7 +2832,7 @@ export default function Game({ init }: { init: Init }) {
                           Roll d{initiative.die}
                         </button>
                       ) : (
-                        <span style={{ color: "#999" }}>-</span>
+                        <span style={{ color: "var(--vtt-subtext, #999)" }}>-</span>
                       )}
                     </div>
                   );
@@ -2462,7 +2864,7 @@ export default function Game({ init }: { init: Init }) {
 
             {/* Character sheets */}
             <div style={show("sheets")}>
-              <SheetsPanel api={sheets} isGm={isGm} members={members} />
+              <SheetsPanel api={sheets} isGm={isGm} members={members} tokenOf={tokenOfSheet} onFind={findSheetToken} />
             </div>
 
             {/* Settings */}
@@ -2470,8 +2872,9 @@ export default function Game({ init }: { init: Init }) {
               {isGm ? (
                 <div>
                   <EngineSettings api={sheets} isGm />
+                  <ThemeSettings api={theme} />
                   <div style={{ fontWeight: 600, marginTop: 20 }}>Initiative dice</div>
-                  <div style={{ fontSize: 12, color: "#777", marginTop: 2 }}>
+                  <div style={{ fontSize: 12, color: "var(--vtt-subtext, #777)", marginTop: 2 }}>
                     The dice rolled for initiative, by the players and by the GM.
                   </div>
                   <div style={{ ...row, marginTop: 6, gap: 14 }}>
@@ -2487,7 +2890,7 @@ export default function Game({ init }: { init: Init }) {
                   </div>
 
                   <div style={{ fontWeight: 600, marginTop: 20 }}>Measurement</div>
-                  <div style={{ fontSize: 12, color: "#777", marginTop: 2 }}>
+                  <div style={{ fontSize: 12, color: "var(--vtt-subtext, #777)", marginTop: 2 }}>
                     Used by the rulers (Line, Circle, Ranges). Each range is the outer limit in feet, measured from
                     the edge of the token. They must grow from Melee to Far.
                   </div>
@@ -2527,20 +2930,20 @@ export default function Game({ init }: { init: Init }) {
             {/* Player: own token(s) */}
             {!isGm && (
               <div style={show("token")}>
-                {ownTokens.length === 0 && <div style={{ color: "#777" }}>You do not have a token yet.</div>}
+                {ownTokens.length === 0 && <div style={{ color: "var(--vtt-subtext, #777)" }}>You do not have a token yet.</div>}
                 {ownTokens.map((t) => (
                   <div key={t.id} id={`tok-${t.id}`} style={cardStyle(t.id)}>
                     <div style={row}>
                       <span
                         style={{
-                          width: 44, height: 44, borderRadius: "50%", flex: "none", border: "2px solid #ddd",
-                          background: t.image ? `url(${t.image}) center / contain no-repeat` : t.color,
+                          width: 44, height: 44, borderRadius: "50%", flex: "none", border: "2px solid var(--vtt-border, #ddd)",
+                          background: t.image ? `url(${t.image}) center / contain no-repeat` : "#9e9e9e",
                           transform: t.image ? `rotate(${t.rot ?? 0}deg) scaleX(${t.flip ? -1 : 1})` : undefined,
                         }}
                       />
                       <div style={{ flex: 1 }}>
                         <b>{t.label}</b>
-                        <div style={{ fontSize: 12, color: "#777" }}>Size {t.size}x{t.size}</div>
+                        <div style={{ fontSize: 12, color: "var(--vtt-subtext, #777)" }}>Size {t.size}x{t.size}</div>
                       </div>
                       <FindButton onClick={() => centerOn(t)} />
                     </div>
@@ -2576,7 +2979,6 @@ export default function Game({ init }: { init: Init }) {
                       onKeyDown={(e) => e.key === "Enter" && addToken()}
                       style={{ flex: 1, minWidth: 100 }}
                     />
-                    <input type="color" value={newColor} onChange={(e) => setNewColor(e.target.value)} />
                   </div>
                   <div style={{ ...row, marginTop: 6 }}>
                     <select value={newSize} onChange={(e) => setNewSize(Number(e.target.value))}>
@@ -2607,174 +3009,30 @@ export default function Game({ init }: { init: Init }) {
                       <input type="checkbox" checked={newSave} onChange={(e) => setNewSave(e.target.checked)} />{" "}
                       Save to library
                     </label>
-                    <button onClick={addToken}>Add</button>
+                    {hasSheets && (
+       <label style={{ fontSize: 13 }} title="Makes a character sheet with the token's name and HP and links the token to it">
+         <input type="checkbox" checked={newSheet} onChange={(e) => setNewSheet(e.target.checked)} />{" "}
+         Create character sheet
+       </label>
+     )}
+     <button onClick={addToken}>Add</button>
                   </div>
-                  <div style={{ fontSize: 12, color: "#777", marginTop: 6 }}>
+                  <div style={{ fontSize: 12, color: "var(--vtt-subtext, #777)", marginTop: 6 }}>
                     The token appears in the middle of what you see. Then use "Add image" on its card.
                   </div>
                 </details>
 
                 {status}
-                {Object.values(tokens).length === 0 && <div style={{ color: "#777" }}>No tokens yet.</div>}
-                                {Object.values(tokens).map((t) => {
-                  const sel = t.id === selectedId;
-
-                  // Compact row: only HP and Find
-                  if (!sel) {
-                    return (
-                      <div
-                        key={t.id}
-                        id={`tok-${t.id}`}
-                        onClick={() => setSelectedId(t.id)}
-                        title="Click to edit this token"
-                        style={{ ...cardStyle(t.id), padding: 8, cursor: "pointer", opacity: t.hidden ? 0.7 : 1 }}
-                      >
-                        <div style={row}>
-                          <span
-                            style={{
-                              width: 22, height: 22, borderRadius: "50%", flex: "none", border: "1px solid #bbb",
-                              background: t.image ? `url(${t.image}) center / contain no-repeat` : t.color,
-                            }}
-                          />
-                          <b
-                            style={{
-                              flex: 1, minWidth: 60, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                            }}
-                          >
-                            {t.label}
-                            {t.hidden ? " (hidden)" : ""}
-                          </b>
-                          <span style={{ ...row, flexWrap: "nowrap" }} onClick={(e) => e.stopPropagation()}>
-                            HP
-                            <input
-                              key={`${t.id}hp${t.hp}`} type="number" defaultValue={t.hp} style={{ width: 45 }}
-                              onBlur={(e) => {
-                                const v = Number(e.target.value);
-                                if (!Number.isNaN(v) && v !== t.hp) update(t.id, { hp: v });
-                              }}
-                            />
-                            /
-                            <input
-                              key={`${t.id}max${t.maxHp}`} type="number" defaultValue={t.maxHp} style={{ width: 45 }}
-                              onBlur={(e) => {
-                                const v = Number(e.target.value);
-                                if (!Number.isNaN(v) && v !== t.maxHp) update(t.id, { maxHp: v });
-                              }}
-                            />
-                            <FindButton onClick={() => centerOn(t)} />
-                          </span>
-                        </div>
-                        {hpBar(t)}
-                      </div>
-                    );
-                  }
-
-                  // Selected token: the full editor
-                  return (
-                    <div key={t.id} id={`tok-${t.id}`} style={cardStyle(t.id)}>
-                      <div style={row}>
-                        <input type="color" value={t.color} onChange={(e) => update(t.id, { color: e.target.value })} />
-                        <input
-                          key={t.id + t.label}
-                          defaultValue={t.label}
-                          maxLength={20}
-                          style={{ flex: 1, minWidth: 80 }}
-                          onBlur={(e) => {
-                            const v = e.target.value.trim();
-                            if (v && v !== t.label) update(t.id, { label: v });
-                          }}
-                        />
-                        <FindButton onClick={() => centerOn(t)} />
-                        <button
-                          onClick={() => {
-                            setSelectedId(null);
-                            setAction(null);
-                          }}
-                          title="Close the editor"
-                        >
-                          Done
-                        </button>
-                      </div>
-                      <div style={{ ...row, marginTop: 6 }}>
-                        <select value={t.size} onChange={(e) => update(t.id, { size: Number(e.target.value) })}>
-                          {SIZES.map((s) => (
-                            <option key={s} value={s}>{s}x{s}</option>
-                          ))}
-                        </select>
-                        <SheetLinkSelect api={sheets} tokenId={t.id} sheetId={t.sheetId} />
-                          <select value={t.ownerId ?? ""} disabled={!!t.sheetId} title={t.sheetId ? "The owner comes from the character sheet" : undefined} onChange={(e) => update(t.id, { ownerId: e.target.value || null })}>
-
-                          <option value="">GM (NPC / monster)</option>
-                          {players.map((p) => (
-                            <option key={p.id} value={p.id}>{p.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div style={{ ...row, marginTop: 6 }}>
-                        HP
-                        <input
-                          key={`${t.id}hp${t.hp}`} type="number" defaultValue={t.hp} style={{ width: 55 }}
-                          onBlur={(e) => {
-                            const v = Number(e.target.value);
-                            if (!Number.isNaN(v) && v !== t.hp) update(t.id, { hp: v });
-                          }}
-                        />
-                        /
-                        <input
-                          key={`${t.id}max${t.maxHp}`} type="number" defaultValue={t.maxHp} disabled={!!t.sheetId} style={{ width: 55 }}
-                          onBlur={(e) => {
-                            const v = Number(e.target.value);
-                            if (!Number.isNaN(v) && v !== t.maxHp) update(t.id, { maxHp: v });
-                          }}
-                        />
-                      </div>
-                      <div style={{ ...row, marginTop: 6 }}>
-                        <label style={{ fontSize: 13 }}>
-                          <input
-                            type="checkbox" checked={!!t.hidden}
-                            onChange={(e) => update(t.id, { hidden: e.target.checked })}
-                          />{" "}
-                          Hidden from players
-                        </label>
-                      </div>
-                      <div style={{ ...row, marginTop: 6 }}>
-                        <span style={{ fontSize: 13 }}>Layer</span>
-                        <button onClick={() => socket.emit("reorder", { id: t.id, op: "back" })}>Back</button>
-                        <button onClick={() => socket.emit("reorder", { id: t.id, op: "down" })} title="One step down">▼</button>
-                        <button onClick={() => socket.emit("reorder", { id: t.id, op: "up" })} title="One step up">▲</button>
-                        <button onClick={() => socket.emit("reorder", { id: t.id, op: "front" })}>Front</button>
-                      </div>
-                      <div style={{ ...row, marginTop: 6 }}>
-                        <button
-                          disabled={!!busy}
-                          onClick={() => {
-                            tokenUploadId.current = t.id;
-                            tokenFileRef.current?.click();
-                          }}
-                        >
-                          <img src="/add-image.png" alt={t.image ? "Change image" : "Add image"} title={t.image ? "Change image" : "Add image"} width={22} height={22} />
-                        </button>
-                        {t.image && <button onClick={() => socket.emit("clearTokenImage", t.id)} title="Remove image" aria-label="Remove image"><img src="/remove-image.png" alt="" width={22} height={22} /></button>}
-                      </div>
-                      {lookControls(t)}
-                                            <div style={{ ...row, marginTop: 10 }}>
-                        {library.some((s) => s.fromTokenId === t.id) ? (
-                          <span style={{ fontSize: 12, color: "#1a7f37" }} title="Name, picture, size and max HP stay in step">
-                            ✓ In the library
-                          </span>
-                        ) : (
-                          <button onClick={() => saveToLibrary(t)} title="Keep a copy to reuse on any map">
-                            <img src="/add-to-library.png" alt="Save to library" title="Save to library" width={22} height={22} />
-                          </button>
-                        )}
-                        <button onClick={() => socket.emit("removeToken", t.id)} style={{ color: "#c0392b" }}>
-                          <TrashIcon title="Delete token" />
-                        </button>
-                      </div>
-                      {libNote && <div style={{ fontSize: 12, color: "#1a5fb4", marginTop: 4 }}>{libNote}</div>}
-                    </div>
-                  );
-                })} 
+                <TokensList
+                  tokens={Object.values(tokens)} isGm={isGm} meId={me.id} selectedId={selectedId} sheets={sheets} hasSheets={hasSheets} library={library}
+                  select={(t) => {
+                    setSelectedId(t.id);
+                    centerOn(t);
+                  }}
+                  setHp={(t, hp) => update(t.id, { hp })}
+                  setMaxHp={(t, maxHp) => update(t.id, { maxHp })}
+                  note={(text) => setUploadError(text)}
+                />
               </div>
             )}
 
@@ -2789,7 +3047,7 @@ export default function Game({ init }: { init: Init }) {
               <div style={show("library")}>
                 <div style={{ fontWeight: 600 }}>Maps {tier ? `${tier.mapCount} / ${tier.maxMaps}` : ""}</div>
                 {tier && (
-                  <div style={{ fontSize: 12, color: "#777" }}>
+                  <div style={{ fontSize: 12, color: "var(--vtt-subtext, #777)" }}>
                     {TIER_NAMES[tier.tier]} tier · pictures use {fmtMb(tier.usedBytes)} of {tier.storageMb} MB
                   </div>
                 )}
@@ -2809,24 +3067,31 @@ export default function Game({ init }: { init: Init }) {
                   </div>
                 )}
 
+                {playerMapId && playerMapId !== activeMapId && (
+                  <div style={{ fontSize: 12, color: "#1a7f37", marginTop: 6 }}>
+                    The players are on "{maps.find((x) => x.id === playerMapId)?.name ?? "another map"}". You are preparing this one;
+                    press Activate to bring them here.
+                  </div>
+                )}
                 {maps.map((m) => {
-                  const active = m.id === activeMapId;
+                  const active = m.id === activeMapId; // the GM has it open
+                  const live = m.id === playerMapId; // the players are on it
                   const pic = m.thumb ?? m.image;
                   return (
                     <div
                       key={m.id}
                       style={{
-                        display: "flex", gap: 8, border: active ? "2px solid #f1c40f" : "1px solid #ddd",
+                        display: "flex", gap: 8, border: active ? "2px solid #f1c40f" : live ? "2px solid #2ecc71" : "1px solid var(--vtt-border, #ddd)",
                         borderRadius: 8, padding: 8, marginTop: 8,
                       }}
                     >
                       <div
                         onClick={() => openMap(m)}
-                        title={active ? "This map is in play" : "Click to open this map"}
+                        title={active ? "You have this map open" : "Click to open this map (only for you)"}
                         style={{
                           width: 96, height: 72, flex: "none", borderRadius: 6, overflow: "hidden",
-                          background: "#e8e0cc", border: "1px solid #ccc", cursor: active ? "default" : "pointer",
-                          display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, color: "#777",
+                          background: "#e8e0cc", border: "1px solid var(--vtt-border, #ccc)", cursor: active ? "default" : "pointer",
+                          display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, color: "var(--vtt-subtext, #777)",
                         }}
                       >
                         {pic ? (
@@ -2851,21 +3116,31 @@ export default function Game({ init }: { init: Init }) {
                         />
                         <div style={{ ...row, marginTop: 4 }}>
                           {active ? (
-                            <b style={{ fontSize: 12, color: "#8a6d00" }}>In play</b>
+                            <span title="You have this map open" aria-label="You have this map open" style={{ ...mapIconBtn, background: "#fff6cc", border: "2px solid #f1c40f" }}>
+                              <MapIcon d={EYE} color="#8a6d00" />
+                            </span>
                           ) : (
-                            <button onClick={() => openMap(m)}>Open</button>
+                            <button onClick={() => openMap(m)} title="Open this map for you only (to prepare it)" aria-label="Open" style={mapIconBtn}>
+                              <MapIcon d={EYE} color="#333" />
+                            </button>
+                          )}
+                          {live ? (
+                            <span title="The players are on this map" aria-label="The players are on this map" style={{ ...mapIconBtn, background: "#e8f8ee", border: "2px solid #2ecc71" }}>
+                              <MapIcon d={STAR} color="#1a7f37" />
+                            </span>
+                          ) : (
+                            <button onClick={() => pullPlayers(m)} title="Activate: move all players to this map" aria-label="Activate" style={mapIconBtn}>
+                              <MapIcon d={STAR_OUTLINE} color="#333" />
+                            </button>
                           )}
                           <button
-                            disabled={active}
+                            disabled={active || live}
                             onClick={() => deleteMap(m)}
-                            title={active ? "Open another map first" : "Delete this map"}
-                            style={{ color: active ? undefined : "#c0392b" }}
+                            title={active || live ? "You or the players are on this map" : "Delete this map"}
+                            style={{ ...mapIconBtn, color: active || live ? undefined : "#c0392b" }}
                           >
                            <TrashIcon title="Delete map" />
                           </button>
-                        </div>
-                        <div style={{ fontSize: 11, color: "#777", marginTop: 2 }}>
-                          {Math.round(m.w / CELL)} × {Math.round(m.h / CELL)} squares
                         </div>
                                                 <details style={{ marginTop: 6 }}>
                           <summary style={{ cursor: "pointer", fontSize: 13 }}>Settings</summary>
@@ -2891,9 +3166,10 @@ export default function Game({ init }: { init: Init }) {
                               />
                             </label>
                             <button onClick={() => applySquares(m)}>Apply</button>
-                            <span style={{ fontSize: 12, color: "#777" }}>{m.w} × {m.h} px</span>
+                            <span style={{ fontSize: 12, color: "var(--vtt-subtext, #777)" }}>{Math.round(m.w / CELL)} × {Math.round(m.h / CELL)} squares · {m.w} × {m.h} px</span>
+                            <MapScaleRow mapId={m.id} api={mapScales} />
                           </div>
-                          <div style={{ fontSize: 11, color: "#777", marginTop: 6 }}>
+                          <div style={{ fontSize: 11, color: "var(--vtt-subtext, #777)", marginTop: 6 }}>
                             If the picture's own grid does not line up with the game grid, change "Squares across"
                             and press Apply. PNG, JPG or WebP. Large images are resized for you.
                           </div>
@@ -2903,34 +3179,12 @@ export default function Game({ init }: { init: Init }) {
                   );
                 })}
 
-                <div style={{ marginTop: 18, fontWeight: 600 }}>Saved tokens ({library.length})</div>
-                <div style={{ fontSize: 12, color: "#777", marginBottom: 4 }}>
-                  Select a token in the Tokens tab and press "Save to library". Saved tokens stay here even after you
-                  delete them from a map. "Add to map" puts a fresh copy in the middle of your view.
-                </div>
-                {library.length === 0 && <div style={{ color: "#777", fontSize: 13 }}>No saved tokens yet.</div>}
-                {library.map((s) => (
-                  <div
-                    key={s.id}
-                    style={{ ...row, flexWrap: "nowrap", borderTop: "1px solid #eee", marginTop: 6, paddingTop: 6 }}
-                  >
-                    <span
-                      style={{
-                        width: 26, height: 26, borderRadius: "50%", flex: "none", border: "1px solid #bbb",
-                        background: s.image ? `url(${s.image}) center / contain no-repeat` : s.color,
-                      }}
-                    />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.label}</div>
-                      <div style={{ fontSize: 11, color: "#777" }}>{s.size}x{s.size} · HP {s.maxHp}</div>
-                    </div>
-                    <button onClick={() => addFromLibrary(s)} title="Add to map" aria-label="Add to map" style={{ padding: "2px 6px", lineHeight: 0 }}><img src="/add-to-map.png" alt="" width={22} height={22} /></button>
-                    <button title="Duplicate (also copies its character sheet)" aria-label="Duplicate" onClick={() => socket.emit("libraryDuplicate", { id: s.id }, (r: { error?: string }) => r?.error && setUploadError(r.error))}>⧉</button>
-                    <button onClick={() => socket.emit("libraryDelete", s.id)} style={{ color: "#c0392b" }}>
-                      <TrashIcon title="Delete saved token" />
-                    </button>
-                  </div>
-                ))}
+                {SHOW_PREFABS && <PrefabsList
+                  library={library}
+                  add={addFromLibrary}
+                  duplicate={(x) => socket.emit("libraryDuplicate", { id: x.id }, (r: { error?: string }) => r?.error && setUploadError(r.error))}
+                  remove={(x) => socket.emit("libraryDelete", x.id)}
+                />}
               </div>
             )}
 
@@ -2967,7 +3221,7 @@ export default function Game({ init }: { init: Init }) {
                         )}
                         <button onClick={() => socket.emit("revokeInvite", i.code)}>{usable ? "Revoke" : "Remove"}</button>
                       </div>
-                      <div style={{ fontSize: 11, color: "#777" }}>
+                      <div style={{ fontSize: 11, color: "var(--vtt-subtext, #777)" }}>
                         {state} · used {i.uses}/{i.maxUses} · expires {new Date(i.expiresAt).toLocaleString()}
                       </div>
                       {joined.length > 0 && (
@@ -2978,7 +3232,7 @@ export default function Game({ init }: { init: Init }) {
                             return (
                               <span key={u.id} title={new Date(u.ts).toLocaleString()}>
                                 {idx > 0 ? ", " : ""}
-                                <span style={gone ? { textDecoration: "line-through", color: "#999" } : undefined}>
+                                <span style={gone ? { textDecoration: "line-through", color: "var(--vtt-subtext, #999)" } : undefined}>
                                   {u.name}
                                   {gone ? " (removed)" : ""}
                                 </span>
@@ -2992,13 +3246,18 @@ export default function Game({ init }: { init: Init }) {
                 })}
 
                 <div style={{ marginTop: 18, fontWeight: 600 }}>Players ({players.length})</div>
-                {players.length === 0 && <div style={{ color: "#777", fontSize: 13 }}>Nobody has joined yet.</div>}
+                {players.length === 0 && <div style={{ color: "var(--vtt-subtext, #777)", fontSize: 13 }}>Nobody has joined yet.</div>}
                 {players.map((p) => {
                   const own = Object.values(tokens).filter((t) => t.ownerId === p.id).length;
                   return (
-                    <div key={p.id} style={{ ...row, borderTop: "1px solid #eee", marginTop: 6, paddingTop: 6 }}>
+                    <div key={p.id} style={{ ...row, borderTop: "1px solid var(--vtt-border, #eee)", marginTop: 6, paddingTop: 6 }}>
+                      <input
+                        type="color" value={p.color ?? "#888888"} title="Player colour: token ring and 3D dice"
+                        aria-label={`Colour of ${p.name}`} style={{ width: 28, height: 24, padding: 0, border: "none", background: "none" }}
+                        onChange={(e) => socket.emit("setPlayerColor", { id: p.id, color: e.target.value })}
+                      />
                       <span style={{ flex: 1 }}>{p.name}</span>
-                      <span style={{ fontSize: 12, color: "#777" }}>{own} token{own === 1 ? "" : "s"}</span>
+                      <span style={{ fontSize: 12, color: "var(--vtt-subtext, #777)" }}>{own} token{own === 1 ? "" : "s"}</span>
                       <button onClick={() => removePlayer(p.id, p.name)}>Remove</button>
                     </div>
                   );
@@ -3009,6 +3268,8 @@ export default function Game({ init }: { init: Init }) {
         </div>
       )}
 
+      <SafetyAlerts isGm={isGm} />
+      <GroupRollLayer isGm={isGm} meId={me.id} />
       {pwOpen && <ChangePassword onClose={() => setPwOpen(false)} />}
       {/* hidden file pickers (GM) */}
       {isGm && (

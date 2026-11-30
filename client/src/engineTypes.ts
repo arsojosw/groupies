@@ -32,19 +32,23 @@ export type ListDef = {
   titleField?: string; // the column shown as the name of a row
   totals?: { id: string; label: string; sum: string }[]; // sum of a formula over all rows
   rolls?: RowRoll[];
+  // Rows that can be used up: a "Use" button shows while the check column is on and the number column is above 0.
+  // Using one takes 1 from the number; at 0 the row is removed.
+  consumable?: { flag: string; qty: string; label?: string };
 };
 
 export type RollDef = { id: string; label: string; formula: string };
 
 export type LayoutNode =
-  | { kind: "group"; title?: string; badge?: string; items: LayoutNode[] } // badge: a calculated number shown beside the title
+  | { kind: "group"; title?: string; badge?: string; showIf?: string; items: LayoutNode[] } // badge: a calculated number shown beside the title; showIf: shown only while this field or number is on / not 0
 
   | { kind: "columns"; items: LayoutNode[]; widths?: number[] } // children side by side (stacked on a narrow screen); widths = relative sizes, e.g. [2, 3]
   | { kind: "stack"; items: LayoutNode[] } // children one above the other, no frame of its own
-  | { kind: "grid"; columns?: number; compact?: boolean; fields: string[] } // stored fields or derived ids
+  | { kind: "grid"; columns?: number; compact?: boolean; showIf?: string; fields: string[] } // stored fields or derived ids
   | { kind: "statrow"; label: string; inputs?: string[]; value?: string; roll?: string; signed?: boolean }
   | { kind: "list"; id: string }
-  | { kind: "portrait" };
+  | { kind: "portrait" }
+  | { kind: "import"; formats: string[] }; // a box to bring in a character made elsewhere (files made by other tools); formats = which ones
 
 export type TabDef = { id: string; label: string; items: LayoutNode[] };
 

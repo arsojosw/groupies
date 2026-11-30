@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import { socket } from "./socket";
 import { row } from "./styles";
 import type { Me, Member, Msg, Roll } from "./types";
+import { DIE_SVG } from "./diceArt";
 
 type Props = {
   me: Me; members: Member[]; messages: Msg[];
@@ -13,7 +14,8 @@ type Props = {
   onClear?: () => void; // GM only: shows a "Clear chat" button
 };
 
-const DICE = [2, 4, 6, 8, 10, 12, 20, 100];
+// Dice buttons: pictures from the Fantasy Dice Collection (diceArt.ts). No D2.
+const DICE = [4, 6, 8, 10, 12, 20, 100];
 
 // Dropped dice (keep highest / keep lowest) are shown crossed out
 function RollText({ r }: { r: Roll }) {
@@ -71,9 +73,10 @@ export default function ChatPanel({ me, members, messages, mode, dice3d, onDice3
   // Bigger fields and a taller log on laptop screens
   const field: CSSProperties = large ? { fontSize: 16, padding: "10px 12px" } : {};
   const button: CSSProperties = large ? { fontSize: 15, padding: "10px 18px" } : {};
-  const dieButton: CSSProperties = large
-    ? { fontSize: 14, padding: "8px 10px", minWidth: 50 }
-    : { padding: "6px 8px", minWidth: 40 };
+  const dieButton: CSSProperties = {
+    minWidth: 0, padding: large ? "5px 2px 4px" : "4px 2px 3px", borderRadius: 8, cursor: "pointer", color: "inherit",
+    display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
+  };
   const logHeight = large ? "calc(100vh - 205px)" : "min(45vh, 320px)";
 
   return (
@@ -118,10 +121,15 @@ export default function ChatPanel({ me, members, messages, mode, dice3d, onDice3
             />
             <button style={button} onClick={roll}>Roll</button>
           </div>
-          <div style={{ ...row, marginTop: 6, gap: 4 }}>
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${DICE.length}, minmax(0, 1fr))`, marginTop: 6, gap: 4 }}>
             {DICE.map((s) => (
-              <button key={s} style={dieButton} onClick={() => addDie(s)} title={`Add a d${s}`}>
-                D{s}
+              <button key={s} style={dieButton} onClick={() => addDie(s)} title={`Add a d${s}`} aria-label={`D${s}`}>
+                <svg
+                  viewBox="-8 -8 216 216" aria-hidden="true"
+                  style={{ display: "block", width: "100%", maxWidth: large ? 52 : 44, aspectRatio: "1", overflow: "visible", pointerEvents: "none" }}
+                  dangerouslySetInnerHTML={{ __html: DIE_SVG[s] ?? "" }}
+                />
+                <span style={{ fontSize: large ? 12 : 11, fontWeight: 600, lineHeight: 1 }}>D{s}</span>
               </button>
             ))}
           </div>

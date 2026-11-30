@@ -5,11 +5,12 @@ import type { ListDef } from "./engineTypes";
 import type { ContentEntry } from "./sheetTypes";
 import type { SheetsApi } from "./useSheets";
 import { FieldInput } from "./SheetWindow";
+import { ReferenceBrowser } from "./ReferenceBrowser";
 
 // Library Contents: traits, class features, items, spells... The GM types them once (the form is the same as
 // the row form on the character sheet); everybody can search them and add them to a character sheet.
 
-const gray: CSSProperties = { fontSize: 12, color: "#777" };
+const gray: CSSProperties = { fontSize: 12, color: "var(--vtt-subtext, #777)" };
 const red: CSSProperties = { fontSize: 12, color: "#c0392b", marginTop: 4 };
 const tag: CSSProperties = {
   fontSize: 11, background: "#eef2f7", border: "1px solid #cfd8e3", borderRadius: 10, padding: "0 7px", whiteSpace: "nowrap",
@@ -100,7 +101,7 @@ export function LibraryContents({ api, isGm, collapsible }: { api: SheetsApi; is
         const ld = listDef(draft.list);
         if (!ld) return null;
         return (
-          <div style={{ border: "1px solid #ddd", borderRadius: 8, padding: 10, marginTop: 8 }}>
+          <div style={{ border: "1px solid var(--vtt-border, #ddd)", borderRadius: 8, padding: 10, marginTop: 8 }}>
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
               <b>{draft.id ? "Edit" : "New"}</b>
               {draft.id ? (
@@ -122,7 +123,7 @@ export function LibraryContents({ api, isGm, collapsible }: { api: SheetsApi; is
                   key={`${draft.list}${c.id}`} title={c.hint}
                   style={{ fontSize: 13, display: "flex", flexDirection: "column", gap: 2, gridColumn: c.type === "longtext" || c.id === (ld.titleField ?? "name") ? "1 / -1" : undefined }}
                 >
-                  <span style={{ color: "#555" }}>{c.label}</span>
+                  <span style={{ color: "var(--vtt-subtext, #555)" }}>{c.label}</span>
                   <FieldInput
                     def={c} value={draft.values[c.id]} disabled={false}
                     onCommit={(v) => setDraft((d) => (d ? { ...d, values: { ...d.values, [c.id]: v } } : d))}
@@ -149,7 +150,7 @@ export function LibraryContents({ api, isGm, collapsible }: { api: SheetsApi; is
         const ld = listDef(e.list);
         const isOpen = openId === e.id;
         return (
-          <div key={e.id} style={{ borderTop: "1px solid #eee", marginTop: 8, paddingTop: 8 }}>
+          <div key={e.id} style={{ borderTop: "1px solid var(--vtt-border, #eee)", marginTop: 8, paddingTop: 8 }}>
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
               <button style={{ padding: "2px 8px" }} onClick={() => setOpenId(isOpen ? null : e.id)} aria-label={isOpen ? "Close" : "Open"}>
                 {isOpen ? "▾" : "▸"}
@@ -163,7 +164,7 @@ export function LibraryContents({ api, isGm, collapsible }: { api: SheetsApi; is
                   .filter((c) => c.id !== (ld.titleField ?? "name") && e.values[c.id] !== "" && e.values[c.id] !== false && e.values[c.id] !== undefined)
                   .map((c) => (
                     <div key={c.id} style={{ marginTop: 2, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-                      <span style={{ color: "#777" }}>{c.label}: </span>
+                      <span style={{ color: "var(--vtt-subtext, #777)" }}>{c.label}: </span>
                       {c.type === "check" ? "Yes" : c.type === "select" ? c.options.find((o) => o.value === e.values[c.id])?.label ?? String(e.values[c.id]) : String(e.values[c.id])}
                     </div>
                   ))}
@@ -198,18 +199,24 @@ export function LibraryContents({ api, isGm, collapsible }: { api: SheetsApi; is
     </div>
   );
 
+  // D&D 5e: classes, races and backgrounds from the self-hosted 5e.tools data
+  const reference = api.engine === "dnd5e" ? <ReferenceBrowser api={api} /> : null;
   if (collapsible) {
     return (
-      <details style={{ marginBottom: 14 }}>
-        <summary style={{ cursor: "pointer", fontWeight: 600 }}>Library contents ({api.content.length})</summary>
-        {body}
-      </details>
+      <>
+        <details style={{ marginBottom: 14 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 600 }}>Library contents ({api.content.length})</summary>
+          {body}
+        </details>
+        {reference}
+      </>
     );
   }
   return (
     <div>
       <div style={{ fontWeight: 600 }}>Library contents ({api.content.length})</div>
       {body}
+      {reference}
     </div>
   );
 }

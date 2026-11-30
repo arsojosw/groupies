@@ -1,0 +1,32 @@
+import {BookUtil} from "./bookutils.js";
+
+window.addEventListener("load", async () => {
+	BookUtil.dispBook = veEs(`#pagecontent`);
+	await Promise.all([
+		PrereleaseUtil.pInit(),
+		BrewUtil2.pInit(),
+	]);
+	ExcludeUtil.pInitialise().then(null); // don't await, as this is only used for search
+	DataUtil.book.loadJSON().then(onJsonLoad);
+});
+
+async function onJsonLoad (data) {
+	BookUtil.allPageUrl = "books.html";
+	BookUtil.propHomebrewData = "bookData";
+	BookUtil.typeTitle = "Book";
+	await BookUtil.pInit();
+
+	BookUtil.contentType = "book";
+
+	BookUtil.bookIndex = data?.book || [];
+
+	veEs(`#page__subtitle`).vee.txt(`Select a book from the list on the left`);
+	veEs(`.book-loading-message`).vee.txt(`Select a book to begin`);
+
+	BookUtil.bookIndexPrerelease = (await PrereleaseUtil.pGetBrewProcessed())?.book || [];
+	BookUtil.bookIndexBrew = (await BrewUtil2.pGetBrewProcessed())?.book || [];
+
+	window.onhashchange = BookUtil.booksHashChange.bind(BookUtil);
+	await BookUtil.booksHashChange();
+	window.dispatchEvent(new Event("toolsLoaded"));
+}

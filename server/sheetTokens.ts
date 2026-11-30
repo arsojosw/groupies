@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Campaign, SavedToken, Token } from "./store";
 import { rulesetFor } from "./rulesets";
 import type { Sheet } from "./store";
-import { canView, changeSheet, duplicateSheet, ownerOf, sheetsOf, viewOf, type Actor, type Result } from "./sheets";
+import { canView, changeSheet, createSheet, duplicateSheet, ownerOf, portraitOf, sheetsOf, viewOf, type Actor, type Result } from "./sheets";
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
@@ -107,4 +107,36 @@ export function duplicateSavedToken(camp: Campaign, id: unknown, maxLibrary: num
   const at = camp.library.indexOf(src);
   camp.library.splice(at + 1, 0, copy); // right below the original
   return { ok: true, saved: copy, sheet };
+}
+
+// GM adds a token with "create character sheet" ticked: a sheet with the token's name (and HP, and player),
+// and the token follows it right away. Returns the new sheet, or null when no sheet could be made
+// (no game engine chosen, or too many sheets): the token is then simply left as it is.
+export function createSheetForToken(camp: Campaign, token: Token): Sheet | null {
+  const gm = { id: camp.gmId, isGm: true };
+  let r = createSheet(camp, token.ownerId ?? null);
+  if (!("sheet" in r) && token.ownerId) r = createSheet(camp, null); // that player left the table
+  if (!("sheet" in r)) return null;
+  const sheet = r.sheet;
+  const set = (id: string, value: string | number | boolean) => changeSheet(camp, sheet, { set: id, value }, gm);
+  const rs = rulesetFor(sheet.engine);
+  if (rs?.bindings.name) set(rs.bindings.name, token.label);
+  if (rs?.bindings.hp && token.maxHp > 0) {
+    // the typed HP is the sheet's maximum (the rule set may calculate the maximum otherwise: "manual" overrides)
+    if (rs.fields.some((f) => f.id === "hpMaxManualOn")) {
+      set("hpMaxManualOn", true);
+      set("hpMaxManual", token.maxHp);
+    }
+    set(rs.bindings.hp, token.maxHp);
+  }
+  const linked = linkToken(camp, token.id, sheet.id, gm);
+  return "error" in linked ? null : sheet;
+}
+
+// The picture shown above a roll result: the picture of the token that follows the sheet (the open map first),
+// else the sheet's own portrait, else none.
+export function rollerImage(camp: Campaign, sheet: Sheet): string | undefined {
+  const mine = (t: Token) => t.sheetId === sheet.id && !!t.image;
+  const t = Object.values(camp.tokens ?? {}).find(mine) ?? tokensOnAllMaps(camp).find(mine);
+  return t?.image || portraitOf(camp, sheet) || undefined;
 }

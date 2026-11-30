@@ -18,10 +18,10 @@
 //   content (the whole Library Contents list)
 import { save, type Account, type Campaign, type Roll, type Token } from "./store";
 import { addContent, contentToSheet, deleteContent, updateContent, visibleContent } from "./contents";
-import { linkToken, syncTokens, tokenHpToSheet as hpToSheet } from "./sheetTokens";
+import { createSheetForToken, linkToken, rollerImage, syncTokens, tokenHpToSheet as hpToSheet } from "./sheetTokens";
 import {
-  assignSheet, canView, changeSheet, createSheet, deleteSheet, engineInfo, lockSheet, portraitOf, rollFromSheet,
-  setEngine, setPortrait, sheetsOf, viewOf, visibleSheets, type Actor,
+  assignSheet, canView, changeMany, changeSheet, createSheet, deleteSheet, duplicateSheet, engineInfo, lockSheet, portraitOf, rollFromSheet,
+  setEngine, setPortrait, sheetsOf, useRow, viewOf, visibleSheets, type Actor,
 } from "./sheets";
 
 // The part of a socket.io Socket used here (so it can be tested with a fake one)
@@ -75,6 +75,8 @@ export function registerSheetHandlers(
     camp: Campaign; acc: Pick<Account, "id">; isGm: boolean;
     // Puts a roll in the chat (index.ts gives this: it wraps postMsg). to: null = everyone, or a list of account ids.
     postRoll: (to: string[] | null, roll: Roll) => void;
+    // Puts a line in the chat for everyone, e.g. "Mira used Potion (2 left)" (index.ts gives this: it wraps postMsg)
+    postAction?: (text: string) => void;
     // Tells everyone that a token changed (index.ts gives this: it wraps emitToken)
     tokenUpdated: (t: Token) => void;
     // Deletes uploaded files nothing uses any more (index.ts gives this: it wraps gcAssets)
@@ -124,7 +126,7 @@ export function registerSheetHandlers(
   };
 
   on("sheetsHello", [10, 10_000], (_p, done) =>
-    done({ ...engineInfo(camp), sheets: visibleSheets(camp, actor), content: visibleContent(camp) })
+    done({ ...engineInfo(camp), isGm: actor.isGm, sheets: visibleSheets(camp, actor), content: visibleContent(camp) })
   );
 
   on("setEngine", [10, 10_000], (p, done) => {
@@ -234,6 +236,36 @@ export function registerSheetHandlers(
     done({ ok: true });
   });
 
+  // GM: a token on the map gets a character sheet of its own (name, HP and player come from the token)
+  on("tokenSheet", [20, 10_000], (p, done) => {
+    if (!gmOnly(done)) return;
+    const t = typeof p.tokenId === "string" ? camp.tokens[p.tokenId] : undefined;
+    if (!t) return done({ error: "That token no longer exists" });
+    if (t.sheetId && sheetsOf(camp)[t.sheetId]) return done({ error: "This token already has a sheet" });
+    const hpNow = t.hp; // the new sheet starts at full HP: keep the HP the token has now
+    const sheet = createSheetForToken(camp, t);
+    if (!sheet) return done({ error: "No sheet could be made (choose a game engine in Settings, or the table has too many sheets)" });
+    if (hpNow !== t.hp) hpToSheet(camp, t, hpNow, actor);
+    save();
+    pushSheet(camp, sheet.id);
+    who.tokenUpdated(t);
+    done({ ok: true, id: sheet.id });
+  });
+
+  // GM: copy a sheet (name gets " (copy)", nobody plays it yet). It keeps the picture of its saved token.
+  on("sheetDuplicate", [20, 10_000], (p, done) => {
+    if (!gmOnly(done)) return;
+    const sheet = sheetFor(p, done);
+    if (!sheet) return;
+    const r = duplicateSheet(camp, sheet);
+    if ("error" in r) return done(r);
+    const saved = (camp.library ?? []).find((x) => x.sheetId === sheet.id);
+    if (!portraitOf(camp, r.sheet) && saved?.image) setPortrait(camp, r.sheet, saved.image);
+    save();
+    pushSheet(camp, r.sheet.id);
+    done({ ok: true, id: r.sheet.id });
+  });
+
   on("sheetToken", [20, 10_000], (p, done) => {
     if (!gmOnly(done)) return;
     const sheet = sheetFor(p, done);
@@ -243,10 +275,13 @@ export function registerSheetHandlers(
     if (Object.values(camp.tokens).some((t) => t.sheetId === sheet.id)) {
       return done({ error: "This map already has a token for this sheet" });
     }
-    const portrait = portraitOf(camp, sheet);
+    // the picture and size of a saved token that follows this sheet, else the sheet's portrait
+    const saved = (camp.library ?? []).find((x) => x.sheetId === sheet.id);
+    const image = saved?.image || portraitOf(camp, sheet);
     const t = who.addToken({
-      label: view.name.trim().slice(0, 20) || "Token", size: 1,
-      ...(portrait ? { image: portrait } : {}),
+      label: view.name.trim().slice(0, 20) || "Token", size: saved?.size ?? 1,
+      ...(image ? { image } : {}),
+      ...(saved ? { rot: saved.rot, flip: saved.flip } : {}),
     });
     if (!t) return done({ error: "The map has too many tokens" });
     const linked = linkToken(camp, t.id, sheet.id, actor); // HP, owner and name come from the sheet
@@ -277,13 +312,38 @@ export function registerSheetHandlers(
     done({ ok: true });
   });
 
+  on("sheetChanges", [6, 10_000], (p, done) => {
+    const sheet = sheetFor(p, done);
+    if (!sheet) return;
+    const r = changeMany(camp, sheet, p.changes, actor);
+    if ("error" in r) return done(r);
+    for (const tk of syncTokens(camp, sheet.id)) who.tokenUpdated(tk); // the token follows the new HP
+    save();
+    pushSheet(camp, sheet.id);
+    done({ ok: true, applied: r.applied, failed: r.failed });
+  });
+
+  on("sheetUse", [20, 10_000], (p, done) => {
+    const sheet = sheetFor(p, done);
+    if (!sheet) return;
+    const r = useRow(camp, sheet, p, actor, (who.acc as { name?: string }).name); // a sheet without a name: the player's own name
+    if ("error" in r) return done(r);
+    who.postAction?.(r.text); // everybody sees who used what
+    save();
+    pushSheet(camp, sheet.id);
+    done({ ok: true, removed: r.removed });
+  });
+
   on("sheetRoll", [20, 10_000], (p, done) => {
     const sheet = sheetFor(p, done);
     if (!sheet) return;
     const r = rollFromSheet(camp, sheet, p.roll, p.adv, actor);
     if ("error" in r) return done(r);
     const to = p.gmOnly === true ? [...new Set([camp.gmId, actor.id])] : null;
-    who.postRoll(to, r.rolled);
+    // the picture of the roller goes with the result (shown above the popup)
+    const img = rollerImage(camp, sheet);
+    const shown = img ? { ...r.rolled, img } : r.rolled;
+    who.postRoll(to, shown);
     done({ ok: true, total: r.rolled.total });
   });
 }

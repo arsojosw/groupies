@@ -1,0 +1,56 @@
+// npx tsx fx.selftest.ts
+import { registerFxHandlers, drawingFxOf, MAX_EMITTERS } from "./fxHandlers";
+let pass = 0;
+const ok = (c: unknown, m: string) => { if (!c) { console.error("FAIL", m); process.exit(1); } pass++; console.log("  ok  ", m); };
+const camp: any = { map: { w: 1000, h: 800, drawings: [{ id: "d1", points: [] }] }, tokens: { t1: { id: "t1", ownerId: "p1" }, t2: { id: "t2", ownerId: null, hidden: true } } };
+const sent: [string, any, boolean?][] = [];
+const mk = (isGm: boolean, accId: string) => {
+  const h: Record<string, (...a: any[]) => void> = {};
+  registerFxHandlers({ on: (e, cb) => { h[e] = cb; } }, { camp, isGm, accId, save: () => {}, toMap: (e, p, g) => sent.push([e, p, g]) });
+  return (e: string, p?: unknown) => { let r: any; h[e](p, (x: unknown) => (r = x)); return r; };
+};
+const gm = mk(true, "gm"), p1 = mk(false, "p1"), p2 = mk(false, "p2");
+ok(JSON.stringify(drawingFxOf({ fx: "fire", fxMode: "lasting" })) === '{"fx":"fire","fxMode":"lasting"}' && !drawingFxOf({ fx: "nuke" }).fx, "drawing effects are checked");
+ok(p1("setTokenFx", { tokenId: "t1", list: ["burning", "bogus"], aura: { ft: 10, color: "#FF0000" } }).ok, "a player sets effects on their own token");
+ok(camp.map.tokenFx.t1.list.join() === "burning" && camp.map.tokenFx.t1.aura.color === "#ff0000", "unknown effects dropped, colour kept");
+ok(p2("setTokenFx", { tokenId: "t1", list: ["blessed"] }).error, "another player cannot");
+gm("setTokenFx", { tokenId: "t2", list: ["poisoned"] });
+ok(sent[sent.length - 1][2] === true, "a hidden token's effects go to the GM only");
+ok(Object.keys(p1("fxHello").tokenFx).join() === "t1" && Object.keys(gm("fxHello").tokenFx).length === 2, "players do not get hidden tokens' effects");
+p1("setTokenFx", { tokenId: "t1", list: [] });
+ok(!camp.map.tokenFx.t1, "empty effects are removed");
+ok(gm("drawingFx", { id: "d1", fx: "frost", fxMode: "fade" }).ok && camp.map.drawings[0].fxMode === "burst", "an existing area never fades away");
+ok(p1("fxPlay", { id: "d1" }).error && gm("fxPlay", { id: "d1" }).ok, "only the GM plays an area again");
+ok(gm("emitterAdd", { kind: "torch", x: 5000, y: 10, scale: 9 }).ok && camp.map.emitters[0].x === 1000 && camp.map.emitters[0].scale === 3, "emitter kept inside the map, size limited");
+ok(p1("emitterAdd", { kind: "torch", x: 1, y: 1 }).error && gm("emitterAdd", { kind: "volcano", x: 1, y: 1 }).error, "players / unknown kinds refused");
+ok(gm("emitterDelete", { id: camp.map.emitters[0].id }).ok && camp.map.emitters.length === 0, "GM deletes an emitter");
+camp.map.emitters = Array.from({ length: MAX_EMITTERS }, (_, i) => ({ id: String(i) }));
+ok(gm("emitterAdd", { kind: "torch", x: 1, y: 1 }).error, "at most 60 per map");
+ok(p1("setTokenFx", { tokenId: "t1", list: ["paralyzed", "concentration"] }).ok && camp.map.tokenFx.t1.list.join() === "paralyzed,concentration", "paralyzed and hexed are kept");
+(async () => {
+const camp2: any = camp; const toCamp: [string, any, boolean?][] = [];
+const mk2 = (isGm: boolean, accId: string, accName: string) => {
+  const h: Record<string, (...a: any[]) => void> = {};
+  registerFxHandlers({ on: (e, cb) => { h[e] = cb; } }, { camp: camp2, isGm, accId, accName, save: () => {}, toMap: (e, p, g) => sent.push([e, p, g]), toCamp: (e, p, g) => toCamp.push([e, p, g]) });
+  return (e: string, p?: unknown) => { let r: any; h[e](p, (x: unknown) => (r = x)); return r; };
+};
+const P1 = mk2(false, "p1", "Ana"), P2 = mk2(false, "p2", "Budi"), GM = mk2(true, "gm", "GM");
+ok(P1("tokenEmote", { tokenId: "t1", emote: "love" }).emote === "love" && camp.map.tokenEmotes.t1 === "love", "an emoticon stays on the token");
+ok(P1("tokenEmote", { tokenId: "t1", emote: "love" }).error, "not twice within 0.6 s");
+await new Promise((r) => setTimeout(r, 650));
+ok(P1("tokenEmote", { tokenId: "t1", emote: "love" }).emote === null && !camp.map.tokenEmotes.t1, "the same one again turns it off");
+ok(P2("tokenEmote", { tokenId: "t1", emote: "happy" }).error && GM("tokenEmote", { tokenId: "t1", emote: "nope" }).error, "others' tokens / unknown emoticons refused");
+await new Promise((r) => setTimeout(r, 650));
+ok(P1("tokenEmote", { tokenId: "t1", emote: "alert" }).ok && toCamp.at(-1)![0] === "alertAdded" && toCamp.at(-1)![1].name === "Ana" && toCamp.at(-1)![1].text === "request attention" && toCamp.at(-1)![2] === false, "‼️ from a player: alert for everyone");
+await new Promise((r) => setTimeout(r, 650));
+ok(P1("tokenEmote", { tokenId: "t1", emote: "stop" }).ok && camp.map.tokenEmotes.t1 === "stop" && toCamp.at(-1)![2] === true, "⛔️ replaces it, alert to the GM only");
+ok(P2("alertsHello").length === 1 && GM("alertsHello").length === 2, "players see only the 'everyone' alerts");
+ok(P1("alertClose", { id: camp.alerts[0].id }).error && camp.alerts.length === 2, "a player cannot close an alert");
+ok(GM("alertClose", { id: camp.alerts[0].id }).ok && camp.alerts.length === 1 && toCamp.at(-1)![0] === "alertRemoved", "the GM closes it, everyone is told");
+const n = camp.alerts.length;
+await new Promise((r) => setTimeout(r, 650));
+GM("tokenEmote", { tokenId: "t1", emote: "warning" });
+ok(camp.alerts.length === n, "the GM's own safety emoticons raise no alert");
+ok(Object.keys(P2("fxHello").emotes).join() === "t1" && camp.map.tokenEmotes.t1 === "warning", "emoticons come with fxHello");
+console.log(`\n${pass} checks passed`);
+})();

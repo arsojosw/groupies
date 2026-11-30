@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { dnd5e } from "../rulesets/dnd5e";
 import { rulesetFor, isEngineId } from "../rulesets";
 import {
-  applyChange, computeDerived, defaultValues, resolveRoll, sanitizeValues, validateRuleset,
+  applyChange, computeDerived, defaultValues, resolveRoll, sanitizeValues, summaryOf, validateRuleset,
 } from "./sheet";
 import { FormulaError, evalFormula, planRoll } from "./formula";
 import type { Row, Values } from "./types";
@@ -235,6 +235,48 @@ test("roll plans: several dice groups, keep highest, limits", () => {
   for (const bad of ["5", "101d6", "1d1", "1d1001", "2d6 * 2", "3d6kh4", "1d20 - 1d4", "50d6 + 51d6"]) {
     assert.throws(() => planRoll(bad, ref), FormulaError, bad);
   }
+});
+
+console.log("Multiclass");
+test("multiclass: total level of up to 3 classes sets the proficiency bonus (SRD table)", () => {
+  // Fighter 3 + Wizard 2 = total 5 -> +3 (a single class of level 3 would give +2)
+  const v = make({ multiclass: true, level: 3, level2: 2 });
+  assert.equal(d(v).totalLevel, 5);
+  assert.equal(d(v).pb, 3);
+  // three classes: 8 + 6 + 3 = 17 -> +6
+  assert.equal(d(make({ multiclass: true, level: 8, level2: 6, level3: 3 })).pb, 6);
+  assert.equal(d(make({ multiclass: true, level: 4, level2: 4, level3: 1 })).pb, 4); // total 9
+});
+test("multiclass off: the other classes are ignored but kept", () => {
+  const v = make({ multiclass: false, level: 3, level2: 4, level3: 2 });
+  assert.equal(d(v).totalLevel, 3);
+  assert.equal(d(v).pb, 2);
+  assert.equal(v.level2, 4); // still saved, if the player turns multiclass on again
+});
+test("multiclass: total level can never pass 20 (the field being raised is cut)", () => {
+  const rsAny = rs;
+  let v = make({ multiclass: true, level: 15, level2: 3 });
+  v = applyChange(rsAny, v, { set: "level2", value: 9 });
+  assert.equal(d(v).totalLevel <= 20, true);
+  assert.equal(v.level2, 5); // 20 - 15
+  v = applyChange(rsAny, v, { set: "level3", value: 4 });
+  assert.equal(v.level3, 0); // no room left
+  assert.equal(d(v).totalLevel, 20);
+  assert.equal(d(v).pb, 6);
+});
+test("multiclass: max HP uses each class's own hit die, first level full die", () => {
+  // Fighter (d10) 3 + Wizard (d6) 2, CON 14 (+2):
+  // level 1: 10 + 2 = 12; fighter levels 2-3: 2 * (6 + 2) = 16; wizard levels: 2 * (4 + 2) = 12 -> 40
+  assert.equal(d(make({ multiclass: true, level: 3, hitDie: 10, level2: 2, hitDie2: 6, con: 14 })).hpMax, 40);
+  // multiclass off: only class 1 counts (12 + 16 = 28)
+  assert.equal(d(make({ multiclass: false, level: 3, hitDie: 10, level2: 2, hitDie2: 6, con: 14 })).hpMax, 28);
+  // extra HP per level counts every level of every class: 5 levels * 1
+  assert.equal(d(make({ multiclass: true, level: 3, hitDie: 10, level2: 2, hitDie2: 6, con: 14, hpLevelBonus: 1 })).hpMax, 45);
+});
+test("multiclass: hit dice left follow the total level; the summary shows the total level", () => {
+  const v = make({ multiclass: true, level: 3, level2: 2, hitDiceUsed: 1 });
+  assert.equal(d(v).hitDiceLeft, 4);
+  assert.match(summaryOf(rs, v, d(v)), /^Lv 5/);
 });
 
 console.log(`\n${passed} checks passed${process.exitCode ? ", SOME FAILED" : ""}`);

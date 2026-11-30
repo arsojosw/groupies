@@ -13,15 +13,26 @@ export type RollPopupData = { id: string; who: string; roll: Roll; note: string 
 export function RollPopup({ popup, narrow, onClose }: { popup: RollPopupData | null; narrow: boolean; onClose: () => void }) {
   if (!popup) return null;
   const r = popup.roll;
+  const img = (r as { img?: unknown }).img; // the roller's token (or portrait) picture, sent with the result
+  const pic = typeof img === "string" && img ? img : null;
   return createPortal(
     <div
       onClick={onClose}
       style={{
         ...box, position: "fixed", left: "50%", top: narrow ? "14%" : "18%", transform: "translateX(-50%)",
-        zIndex: 300, padding: "12px 24px", textAlign: "center", cursor: "pointer", minWidth: 150,
+        zIndex: 300, padding: pic ? "0 24px 12px" : "12px 24px", marginTop: pic ? 40 : 0, textAlign: "center", cursor: "pointer", minWidth: 150,
         maxWidth: "calc(100% - 32px)",
       }}
     >
+      {pic && (
+        <img
+          src={pic} alt="" draggable={false}
+          style={{
+            display: "block", width: 80, height: 80, borderRadius: "50%", objectFit: "cover", margin: "-40px auto 6px",
+            background: "#eee", border: "3px solid #fff", boxShadow: "0 2px 10px #0006",
+          }}
+        />
+      )}
       <div style={{ fontSize: 12, color: "#555" }}>
         {popup.who} rolled {r.label ? `${r.label} (${r.formula})` : r.formula}
         {popup.note ? ` (${popup.note})` : ""}

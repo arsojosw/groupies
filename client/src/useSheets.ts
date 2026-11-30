@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { socket } from "./socket";
-import type { ContentEntry, EngineInfo, RollRef, RollReply, SheetChange, SheetsHello, SheetView } from "./sheetTypes";
+import type { ContentEntry, EngineInfo, Reply, RollRef, RollReply, SheetChange, SheetsHello, SheetView } from "./sheetTypes";
 
 const NO_ENGINE: EngineInfo = {
   engine: "default",
@@ -35,6 +35,7 @@ export function useSheets() {
   const [sheets, setSheets] = useState<Record<string, SheetView>>({});
   const [content, setContent] = useState<ContentEntry[]>([]); // Library Contents
   const [ready, setReady] = useState(false);
+  const [meGm, setMeGm] = useState(false); // is this browser the GM (known from the server, used by the sheet tab)
   const [openId, setOpenId] = useState<string | null>(null); // the sheet shown in the sheet window
 
   useEffect(() => {
@@ -50,6 +51,7 @@ export function useSheets() {
           engine: r.engine, engines: r.engines, attribution: r.attribution, bindings: r.bindings ?? {},
           ruleset: r.ruleset ?? null,
         });
+        setMeGm(r.isGm === true);
         setSheets(toMap(r.sheets));
         setContent(r.content ?? []);
         setReady(true);
@@ -93,8 +95,12 @@ export function useSheets() {
       call("sheetRoll", { id, roll: ref, adv, gmOnly }),
     []
   );
+  const changes = useCallback((id: string, list: SheetChange[]) => call("sheetChanges", { id, changes: list }) as Promise<Reply & { applied?: number; failed?: string[] }>, []);
+  const use = useCallback((id: string, list: string, row: string) => call("sheetUse", { id, list, row }), []);
   const linkToken = useCallback((tokenId: string, sheetId: string | null) => call("linkToken", { tokenId, sheetId }), []);
   const createToken = useCallback((id: string) => call("sheetToken", { id }), []);
+  const duplicate = useCallback((id: string) => call("sheetDuplicate", { id }), []);
+  const sheetForToken = useCallback((tokenId: string) => call("tokenSheet", { tokenId }), []);
   const clearPortrait = useCallback((id: string) => call("sheetPortraitClear", { id }), []);
   const contentAdd = useCallback((list: string, values: Record<string, unknown>) => call("contentAdd", { list, values }), []);
   const contentUpdate = useCallback((id: string, values: Record<string, unknown>) => call("contentUpdate", { id, values }), []);
@@ -103,8 +109,8 @@ export function useSheets() {
   const remove = useCallback((id: string) => call("sheetDelete", { id }), []);
 
   return {
-    ...info, sheets, ready, content, openId, openSheet: setOpenId,
-    setEngine, create, change, assign, lock, remove, roll, linkToken, createToken, clearPortrait, contentAdd, contentUpdate, contentDelete, contentToSheet,
+    ...info, sheets, ready, content, meGm, openId, openSheet: setOpenId,
+    setEngine, create, change, assign, lock, remove, roll, use, changes, linkToken, createToken, sheetForToken, duplicate, clearPortrait, contentAdd, contentUpdate, contentDelete, contentToSheet,
   };
 }
 

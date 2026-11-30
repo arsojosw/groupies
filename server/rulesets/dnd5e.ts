@@ -60,17 +60,35 @@ fields.push(
   { id: "name", type: "text", label: "Name", max: 60 },
   // The picture of the character: an uploaded file of this table, set by the server only
   { id: "portrait", type: "text", label: "Portrait", max: 200, system: true },
-  { id: "level", type: "number", label: "Level", default: 1, min: 1, max: 20 },
+  { id: "level", type: "number", label: "Level", default: 1, min: 1, max: 20, maxFormula: "20 - @lv2 - @lv3" },
   { id: "className", type: "text", label: "Class", max: 60 },
   { id: "subclass", type: "text", label: "Subclass", max: 60 },
+  // Multiclass (SRD): up to 3 classes, total level at most 20. Class 1 is the fields above.
+  {
+    id: "multiclass", type: "check", label: "Allow multiclass (up to 3 classes)",
+    hint: "Total level (max 20) sets the proficiency bonus. SRD: to take a level in a new class you need 13 or more in the main ability of your current class(es) and of the new class.",
+  },
+  { id: "level2", type: "number", label: "Level (class 2)", default: 0, min: 0, max: 19, maxFormula: "20 - @level - @lv3" },
+  { id: "className2", type: "text", label: "Class 2", max: 60 },
+  { id: "subclass2", type: "text", label: "Subclass 2", max: 60 },
+  { id: "level3", type: "number", label: "Level (class 3)", default: 0, min: 0, max: 18, maxFormula: "20 - @level - @lv2" },
+  { id: "className3", type: "text", label: "Class 3", max: 60 },
+  { id: "subclass3", type: "text", label: "Subclass 3", max: 60 },
   { id: "ancestry", type: "text", label: "Ancestry / Race", max: 60 },
+  { id: "alignment", type: "text", label: "Alignment", max: 60 },
   // Ids of reference entries (filled when a class, ancestry or background module is applied)
   { id: "ref_class", type: "text", label: "Class reference", max: 80 },
   { id: "ref_subclass", type: "text", label: "Subclass reference", max: 80 },
   { id: "ref_ancestry", type: "text", label: "Ancestry reference", max: 80 },
   { id: "ref_background", type: "text", label: "Background reference", max: 80 }
 );
-derived.push({ id: "pb", label: "Proficiency bonus", formula: "2 + floor((@level - 1) / 4)" });
+// Levels of the extra classes count only while multiclass is on. Proficiency bonus follows the TOTAL level (SRD table).
+derived.push(
+  { id: "lv2", label: "Class 2 level", formula: "if(@multiclass, @level2, 0)" },
+  { id: "lv3", label: "Class 3 level", formula: "if(@multiclass, @level3, 0)" },
+  { id: "totalLevel", label: "Total level", formula: "@level + @lv2 + @lv3" },
+  { id: "pb", label: "Proficiency bonus", formula: "2 + floor((@totalLevel - 1) / 4)" }
+);
 
 // ----- abilities, checks, saves -----
 for (const a of ABILITIES) {
@@ -106,7 +124,9 @@ fields.push(
     id: "hitDie", type: "select", label: "Hit die", default: 8,
     options: [6, 8, 10, 12].map((n) => ({ value: n, label: `d${n}` })),
   },
-  { id: "hitDiceUsed", type: "number", label: "Hit dice used", default: 0, min: 0, max: 20, maxFormula: "@level" },
+  { id: "hitDie2", type: "select", label: "Hit die (class 2)", default: 8, options: [6, 8, 10, 12].map((n) => ({ value: n, label: `d${n}` })) },
+  { id: "hitDie3", type: "select", label: "Hit die (class 3)", default: 8, options: [6, 8, 10, 12].map((n) => ({ value: n, label: `d${n}` })) },
+  { id: "hitDiceUsed", type: "number", label: "Hit dice used", default: 0, min: 0, max: 20, maxFormula: "@totalLevel" },
   { id: "hpLevelBonus", type: "number", label: "Extra HP per level", default: 0, min: 0, max: 20 },
   { id: "hpMaxManualOn", type: "check", label: "Set max HP by hand" },
   { id: "hpMaxManual", type: "number", label: "Max HP (by hand)", default: 8, min: 1, max: 9999 },
@@ -124,10 +144,13 @@ derived.push(
   {
     id: "hpSuggested", label: "Max HP (average)",
     formula:
-      "max(1, @hitDie + @con_mod) + (@level - 1) * max(1, floor(@hitDie / 2) + 1 + @con_mod) + @level * @hpLevelBonus",
+      // SRD: first level of the first class gives a full die, every other level (any class) the average of its class die
+      "max(1, @hitDie + @con_mod) + (@level - 1) * max(1, floor(@hitDie / 2) + 1 + @con_mod)" +
+      " + @lv2 * max(1, floor(@hitDie2 / 2) + 1 + @con_mod) + @lv3 * max(1, floor(@hitDie3 / 2) + 1 + @con_mod)" +
+      " + @totalLevel * @hpLevelBonus",
   },
   { id: "hpMax", label: "Max HP", formula: "if(@hpMaxManualOn, @hpMaxManual, @hpSuggested)" },
-  { id: "hitDiceLeft", label: "Hit dice left", formula: "max(0, @level - @hitDiceUsed)" },
+  { id: "hitDiceLeft", label: "Hit dice left", formula: "max(0, @totalLevel - @hitDiceUsed)" },
   { id: "ac", label: "AC", formula: "if(@acMode == 1, @acManual, 10 + @dex_mod) + @acBonus" },
   { id: "initiative", label: "Initiative", formula: "@dex_mod + @init_bonus" }
 );
@@ -161,6 +184,12 @@ for (let n = 1; n <= 9; n++) {
   );
   derived.push({ id: `slots${n}_left`, label: `Level ${n} left`, formula: `max(0, @slots${n}_max - @slots${n}_used)` });
 }
+// Pact Magic (Warlock): a few slots, all of one level, back on a short rest; kept apart from the other slots
+fields.push(
+  { id: "pact_slots_max", type: "number", label: "Pact Magic slots", default: 0, min: 0, max: 4 },
+  { id: "pact_slots_used", type: "number", label: "Pact Magic used", default: 0, min: 0, max: 4, maxFormula: "@pact_slots_max" },
+  { id: "pact_level", type: "number", label: "Pact slot level", default: 1, min: 1, max: 5 }
+);
 
 // ----- inventory -----
 for (const c of ["cp", "sp", "ep", "gp", "pp"]) {
@@ -199,6 +228,11 @@ const lists: ListDef[] = [
     columns: [
       { id: "name", type: "text", label: "Name", max: 80 },
       { id: "lvl", type: "number", label: "Level", default: 1, min: 0, max: 20 },
+      { id: "uses", type: "number", label: "Uses", default: 0, min: 0, max: 99, hint: "How many times it can be used (0 = no limit)" },
+      { id: "used", type: "number", label: "Used", default: 0, min: 0, max: 99 },
+      { id: "recharge", type: "select", label: "Comes back on", default: "", options: [
+        { value: "", label: "-" }, { value: "short", label: "Short or long rest" }, { value: "long", label: "Long rest" },
+      ] },
       { id: "desc", type: "longtext", label: "Description" },
     ],
   },
@@ -209,11 +243,13 @@ const lists: ListDef[] = [
       { id: "qty", type: "number", label: "Qty", default: 1, min: 0, max: 9999 },
       { id: "weight", type: "number", label: "Weight (lb)", default: 0, min: 0, max: 9999 },
       { id: "equipped", type: "check", label: "Equipped" },
+      { id: "consumable", type: "check", label: "Consumable", hint: "Tick for potions, scrolls, ammo: a Use button takes 1 from Qty" },
       { id: "attack", type: "text", label: "Attack roll", max: 120, formula: true, hint: "e.g. 1d20 + @str_mod + @pb" },
       { id: "damage", type: "text", label: "Damage roll", max: 120, formula: true, hint: "e.g. 1d8 + @str_mod" },
       { id: "heal", type: "text", label: "Heal roll", max: 120, formula: true, hint: "e.g. 2d4 + 2 (potions)" },
       { id: "notes", type: "longtext", label: "Description / notes" },
     ],
+    consumable: { flag: "consumable", qty: "qty", label: "Use" },
     totals: [{ id: "weight_total", label: "Weight carried (lb)", sum: "@qty * @weight" }],
     rolls: [
       { id: "attack", label: "Attack", field: "attack" },
@@ -248,12 +284,16 @@ const statrows = (items: { label: string; inputs?: string[]; value?: string; rol
 
 const characterTab: LayoutNode[] = [
   { kind: "group", items: [
-    { kind: "grid", columns: 1, fields: ["name"] },
-    { kind: "grid", columns: 3, fields: ["level", "className", "subclass"] },
-    { kind: "grid", columns: 1, fields: ["ancestry"] },
-  ] },
-  { kind: "group", title: "Vitals", items: [
-    { kind: "grid", columns: 6, compact: true, fields: ["hp", "hp_temp", "hpMax", "ac", "speed", "exhaustion"] },
+    { kind: "columns", widths: [1, 5], items: [
+      { kind: "portrait" },
+      { kind: "stack", items: [
+        { kind: "grid", columns: 3, fields: ["name", "ancestry", "background"] },
+        { kind: "grid", columns: 3, fields: ["level", "className", "subclass"] },
+        { kind: "grid", columns: 3, showIf: "multiclass", fields: ["level2", "className2", "subclass2"] },
+        { kind: "grid", columns: 3, showIf: "multiclass", fields: ["level3", "className3", "subclass3"] },
+        { kind: "grid", columns: 6, compact: true, fields: ["hp", "hp_temp", "hpMax", "ac", "speed", "exhaustion"] },
+      ] },
+    ] },
   ] },
   // Left: ability scores and saving throws. Right: skills.
   { kind: "columns", widths: [2.9, 3.1], items: [
@@ -284,6 +324,11 @@ const characterTab: LayoutNode[] = [
 ];
 
 const setupTab: LayoutNode[] = [
+  { kind: "group", title: "Import a character", items: [{ kind: "import", formats: ["statgen", "fastcharacter", "bestiary"] }] },
+  { kind: "group", title: "Classes", items: [
+    { kind: "grid", columns: 1, fields: ["multiclass"] },
+    { kind: "grid", columns: 3, showIf: "multiclass", fields: ["totalLevel", "hitDie2", "hitDie3"] },
+  ] },
   { kind: "group", title: "Hit points & armor setup", items: [
     { kind: "grid", columns: 3, fields: ["hitDie", "hitDiceUsed", "hitDiceLeft"] },
     { kind: "grid", columns: 3, fields: ["hpLevelBonus", "hpSuggested", "hpMaxManualOn"] },
@@ -308,7 +353,7 @@ const spellsTab: LayoutNode[] = [
       { label: "Spell attack", value: "spell_attack", roll: "spell_attack" },
     ]),
   ] },
-  { kind: "group", title: "Spell slots (max / used / left)", items: statrows(
+  { kind: "group", title: "Spell slots", items: statrows(
     Array.from({ length: 9 }, (_, i) => ({
       label: `Level ${i + 1}`, inputs: [`slots${i + 1}_max`, `slots${i + 1}_used`], value: `slots${i + 1}_left`,
     }))
@@ -317,11 +362,9 @@ const spellsTab: LayoutNode[] = [
 ];
 
 const storyTab: LayoutNode[] = [
-  { kind: "columns", widths: [1.6, 3.4], items: [
-    { kind: "portrait" },
-    { kind: "group", title: "Background", items: [
-      { kind: "grid", columns: 1, fields: ["background", "personality", "ideals", "bonds", "flaws"] },
-    ] },
+  { kind: "group", title: "Personality", items: [
+    { kind: "grid", columns: 1, fields: ["alignment"] },
+    { kind: "grid", columns: 2, fields: ["personality", "ideals", "bonds", "flaws"] },
   ] },
   { kind: "group", title: "Notes", items: [{ kind: "grid", columns: 1, fields: ["appearance", "backstory", "notes"] }] },
 ];
@@ -339,10 +382,10 @@ export const dnd5e: Ruleset = {
   rolls,
   tabs: [
     { id: "character", label: "Character", items: characterTab },
-    { id: "setup", label: "Setup", items: setupTab },
     { id: "inventory", label: "Inventory", items: inventoryTab },
     { id: "spells", label: "Spells", items: spellsTab },
     { id: "story", label: "Story", items: storyTab },
+    { id: "setup", label: "Setup", items: setupTab },
   ],
   bindings: { name: "name", hp: "hp", hpMax: "hpMax", initiative: "initiative", portrait: "portrait" },
   library: [
@@ -352,7 +395,7 @@ export const dnd5e: Ruleset = {
     { list: "spells", label: "Spell" },
   ],
   summary: [
-    { id: "level", prefix: "Lv " },
+    { id: "totalLevel", prefix: "Lv " },
     { id: "className" },
     { id: "subclass" },
     { id: "ancestry" },
