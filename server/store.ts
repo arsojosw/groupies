@@ -20,6 +20,7 @@ export type Account = {
   paidUntil?: number; // GM accounts: access ends at this time (empty = no end date)
   tier?: Tier; // GM accounts: decides how many maps and how much storage
   createdAt?: number; lastLoginAt?: number;
+  roomIds?: string[]; // GM accounts: their game rooms (campaignId = the room they used last)
 };
 export type Token = {
   id: string; x: number; y: number; color: string; label: string;
@@ -97,13 +98,15 @@ export type Campaign = {
     engine?: string; // game engine of this table: "default" (tokens only) or "dnd5e"
   sheets?: Record<string, Sheet>; // character sheets, kept for the whole campaign (not per map)
   content?: ContentEntry[]; // Library Contents: traits, features, items, spells... typed by the GM
+  password?: { salt: string; hash: string }; // the room password players type (none: anyone with the link)
+  createdAt?: number; lastUsedAt?: number; // the room's dates
   readonly map: SceneMap;
   readonly tokens: Record<string, Token>;
 };
 export type LogEntry = { id: string; ts: number; actor: string; action: string; target?: string; detail?: string };
 type DB = {
   accounts: Record<string, Account>;
-  sessions: Record<string, { accountId: string; expiresAt: number }>;
+  sessions: Record<string, { accountId: string; expiresAt: number; roomId?: string }>; // roomId: a GM inside one room
   campaigns: Record<string, Campaign>;
   log: LogEntry[];
   settings: { tiers: Record<Tier, TierSetting> };
@@ -164,6 +167,7 @@ export async function loadDb() {
     c.assets ??= {};
         c.sheets ??= {};
     c.engine ??= "default";
+    c.createdAt ??= now;
     bindCampaign(c);
   }
 
@@ -173,6 +177,10 @@ export async function loadDb() {
       a.paid ??= true;
       a.createdAt ??= now;
       a.tier ??= "free";
+      // game rooms: the table a GM had becomes their first (default) room
+      a.roomIds = (a.roomIds ?? [a.campaignId]).filter((id) => db.campaigns[id]?.gmId === a.id);
+      for (const c of Object.values(db.campaigns)) if (c.gmId === a.id && !a.roomIds.includes(c.id)) a.roomIds.push(c.id);
+      if (!a.roomIds.includes(a.campaignId) && a.roomIds.length) a.campaignId = a.roomIds[0];
     }
   }
 }
@@ -205,11 +213,17 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const derive = (pw: string, salt: string) =>
   new Promise<Buffer>((res, rej) => scrypt(pw, salt, 64, (e, k) => (e ? rej(e) : res(k))));
 
-export function newSession(accountId: string) {
+// roomId: a GM's session for one of their rooms (each browser tab can be in another room)
+export function newSession(accountId: string, roomId?: string) {
   const token = randomBytes(32).toString("hex");
-  db.sessions[sha(token)] = { accountId, expiresAt: Date.now() + 30 * 24 * 3600 * 1000 };
+  db.sessions[sha(token)] = { accountId, expiresAt: Date.now() + 30 * 24 * 3600 * 1000, ...(roomId ? { roomId } : {}) };
   save();
   return token;
+}
+// The room a session is for (GM room sessions only)
+export function sessionRoom(token: unknown): string | undefined {
+  if (typeof token !== "string" || !token) return undefined;
+  return db.sessions[sha(token)]?.roomId;
 }
 
 function dropSessionsOf(accountId: string) {
@@ -246,6 +260,38 @@ export async function setPassword(acc: Account, password: string) {
 
 const nameTaken = (u: string) => Object.values(db.accounts).some((a) => a.username === u);
 
+// ---------- game rooms ----------
+// A room is a campaign: its own maps, tokens, sheets, library, chat and players. A GM can have many.
+export const roomsOf = (gm: Account): Campaign[] =>
+  (gm.roomIds ?? [gm.campaignId]).map((id) => db.campaigns[id]).filter((c): c is Campaign => !!c && c.gmId === gm.id);
+export function createRoom(gm: Account, name: string, engine = "default"): Campaign {
+  const campId = randomUUID();
+  const mapId = randomUUID();
+  const now = Date.now();
+  const camp = {
+    id: campId, name: name.trim().slice(0, 40) || `${gm.name}'s room`,
+    gmId: gm.id, memberIds: [], messages: [], invites: [], assets: {},
+    maps: { [mapId]: { id: mapId, name: "Map 1", w: 2000, h: 2000, tokens: {}, createdAt: now } },
+    activeMapId: mapId, library: [], sheets: {}, engine, createdAt: now,
+  } as unknown as Campaign;
+  bindCampaign(camp);
+  db.campaigns[campId] = camp;
+  gm.roomIds = [...(gm.roomIds ?? []), campId];
+  save();
+  return camp;
+}
+// Room passwords (scrypt, like account passwords)
+export async function hashSecret(pw: string) {
+  const salt = randomBytes(16).toString("hex");
+  return { salt, hash: (await derive(pw, salt)).toString("hex") };
+}
+export async function checkSecret(pw: string, rec: { salt: string; hash: string } | undefined) {
+  if (!rec) return true;
+  const key = await derive(pw, rec.salt);
+  const expected = Buffer.from(rec.hash, "hex");
+  return key.length === expected.length && timingSafeEqual(key, expected);
+}
+
 // New GM accounts start as NOT paid and on the Free tier: the superadmin activates them
 export async function createGm(username: string, password: string, campaignName: string) {
   const uname = username.trim().toLowerCase();
@@ -256,20 +302,13 @@ export async function createGm(username: string, password: string, campaignName:
   const hash = (await derive(password, salt)).toString("hex");
   if (nameTaken(uname)) return { error: "Username already taken" };
   const accId = randomUUID();
-  const campId = randomUUID();
-  const mapId = randomUUID();
   db.accounts[accId] = {
-    id: accId, name: uname, role: "gm", campaignId: campId, username: uname, salt, hash,
-    paid: false, tier: "free", createdAt: Date.now(),
+    id: accId, name: uname, role: "gm", campaignId: "", username: uname, salt, hash,
+    paid: false, tier: "free", createdAt: Date.now(), roomIds: [],
   };
-  const camp = {
-    id: campId, name: campaignName.trim().slice(0, 40) || `${uname}'s table`,
-    gmId: accId, memberIds: [], messages: [], invites: [], assets: {},
-    maps: { [mapId]: { id: mapId, name: "Map 1", w: 2000, h: 2000, tokens: {}, createdAt: Date.now() } },
-    activeMapId: mapId, library: [],
-  } as unknown as Campaign;
-  bindCampaign(camp);
-  db.campaigns[campId] = camp;
+  // the first (default) room
+  const camp = createRoom(db.accounts[accId], campaignName.trim() || `${uname}'s room`);
+  db.accounts[accId].campaignId = camp.id;
   save();
   return { account: db.accounts[accId] };
 }
@@ -343,4 +382,4 @@ export function findInvite(code: unknown, ignoreUses = false) {
     if (inv) return { camp, inv };
   }
   return null;
-}
+}

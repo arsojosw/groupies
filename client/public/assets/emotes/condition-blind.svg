@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Blind condition</title>
+  <defs>
+    <radialGradient id="iris" cx="50%" cy="45%" r="55%">
+      <stop offset="0" stop-color="#7fb3d5"/>
+      <stop offset="1" stop-color="#2e6a96"/>
+    </radialGradient>
+  </defs>
+  <path d="M8 64 C30 26 98 26 120 64 C98 102 30 102 8 64 Z" fill="#ffffff" stroke="#3b3b3b" stroke-width="5" stroke-linejoin="round"/>
+  <circle cx="64" cy="64" r="22" fill="url(#iris)" stroke="#1f4a6b" stroke-width="2"/>
+  <circle cx="64" cy="64" r="10" fill="#151515"/>
+  <circle cx="71" cy="56" r="5" fill="#ffffff"/>
+  <line x1="106" y1="18" x2="22" y2="110" stroke="#ffffff" stroke-width="18" stroke-linecap="round"/>
+  <line x1="106" y1="18" x2="22" y2="110" stroke="#e53935" stroke-width="11" stroke-linecap="round"/>
+</svg>

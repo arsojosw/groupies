@@ -11,7 +11,8 @@ import { LibraryContents } from "./LibraryContents";
 import { RollPopup } from "./RollPopup";
 import { useSheets } from "./useSheets";
 import { prepareMap, prepareThumb, prepareToken, upload } from "./imageUtils";
-import { signOut, socket } from "./socket";
+import { leaveRoom, signOut, socket } from "./socket";
+import { RoomInvite } from "./RoomInvite";
 import { row } from "./styles";
 import { useWeather } from "./useWeather";
 import { useTheme } from "./useTheme";
@@ -24,6 +25,7 @@ import { ThemeSettings } from "./ThemeSettings";
 import { TokenToolbar } from "./TokenToolbar";
 import { EmoteLayer } from "./EmoteLayer";
 import { SafetyAlerts } from "./SafetyAlerts";
+import { GroupRollButton, GroupRollLayer } from "./GroupRoll";
 import { TokensList } from "./TokensList";
 import { PrefabsList } from "./PrefabsList";
 import { WeatherLayer } from "./WeatherLayer";
@@ -35,7 +37,7 @@ import type { NoteDraft } from "./NoteIcons";
 import { useMapScales } from "./useMapScales";
 import { MapScaleRow } from "./MapScaleRow";
 import type {
-  Drawing, InitEntry, Init, InitiativeState, Invite, MapInfo, MapSummary, MapsPayload, Measure, Member, Msg,
+  Drawing, InitEntry, Init, InitiativeState, MapInfo, MapSummary, MapsPayload, Measure, Member, Msg,
   Roll, SavedToken, Tier, TierInfo, Token,
 } from "./types";
 import { TrashIcon } from "./TrashIcon";
@@ -152,7 +154,7 @@ const TAB_ICONS: Record<Tab, { src: string; label: string }> = {
   token: { src: "/assets/user.webp", label: "My token" },
   chat: { src: "/assets/chat.webp", label: "Chat" },
   tokens: { src: "/assets/user.webp", label: "Tokens" },
-  invite: { src: "/assets/invitelink.webp", label: "Invite players" },
+  invite: { src: "/assets/invitelink.webp", label: "Room link & players" },
   settings: { src: "/assets/gearsettings.webp", label: "Settings" },
   library: { src: "/assets/library.svg", label: "Maps & prefabs" },
   initiative: { src: "/assets/sword.webp", label: "Initiative" },
@@ -328,15 +330,11 @@ export default function Game({ init }: { init: Init }) {
   const [map, setMap] = useState<MapInfo>(init.map);
   const [members, setMembers] = useState<Member[]>(init.members);
   const [messages, setMessages] = useState<Msg[]>(init.messages);
-  const [invites, setInvites] = useState<Invite[]>(init.invites ?? []);
   const [newLabel, setNewLabel] = useState("");
   const [newSize, setNewSize] = useState(1);
   const [newOwner, setNewOwner] = useState("");
   const [newHp, setNewHp] = useState(10);
   const [newHidden, setNewHidden] = useState(false);
-  const [inviteHours, setInviteHours] = useState(24);
-  const [inviteUses, setInviteUses] = useState(6);
-  const [inviteError, setInviteError] = useState("");
   const [squaresDraft, setSquaresDraft] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
   const [uploadError, setUploadError] = useState("");
@@ -382,6 +380,7 @@ export default function Game({ init }: { init: Init }) {
   const [initAddId, setInitAddId] = useState("");
     // Rulers
   const [tool, setTool] = useState<Tool>("none");
+  const [lastRuler, setLastRuler] = useState<"line" | "circle" | "range">("line"); // the Ruler button turns this one on
   const [ruler, setRuler] = useState<Ruler | null>(null);
   const [measure, setMeasure] = useState<Measure>(init.measure);
   const [measureDraft, setMeasureDraft] = useState<Partial<Record<keyof Measure, string>>>({});
@@ -721,7 +720,6 @@ export default function Game({ init }: { init: Init }) {
   // ---------- live events ----------
   useEffect(() => {
     socket.on("members", setMembers);
-    socket.on("invites", setInvites);
     socket.on("map", (m: MapInfo) => {
       dims.current = { w: m.w, h: m.h };
       setMap(m);
@@ -832,6 +830,21 @@ export default function Game({ init }: { init: Init }) {
       setDrawings((all) => all.map((d) => (d.id === id ? { ...d, points } : d)))
     );
         // A ping: a ripple with the name. Only the GM's ping moves the players' screens.
+    // GM: a player drags a token - draw its distance line until 1.5 s after the drop
+    socket.on("moveRuler", (p: { tokenId?: string; ax?: number; ay?: number; done?: boolean }) => {
+      if (!p || typeof p.tokenId !== "string") return;
+      const id = p.tokenId;
+      const drop = () => setRemoteRulers((all) => { const n = { ...all }; delete n[id]; return n; });
+      window.clearTimeout(remoteRulerTimers.current[id]);
+      if (p.done) {
+        setRemoteRulers((all) => (all[id] ? { ...all, [id]: { ...all[id], done: true } } : all));
+        remoteRulerTimers.current[id] = window.setTimeout(drop, 1500);
+      } else if (typeof p.ax === "number" && typeof p.ay === "number") {
+        const { ax, ay } = p;
+        setRemoteRulers((all) => ({ ...all, [id]: { ax, ay } }));
+        remoteRulerTimers.current[id] = window.setTimeout(drop, 30000); // a drag that never ended (lost connection)
+      }
+    });
     socket.on("pinged", (p: PingEvent) => {
       setPings((all) => [...all, p]);
       window.setTimeout(() => setPings((all) => all.filter((x) => x.id !== p.id)), 2100);
@@ -886,7 +899,6 @@ export default function Game({ init }: { init: Init }) {
     });
     return () => {
       socket.off("members");
-      socket.off("invites");
       socket.off("map");
       socket.off("tokenAdded");
       socket.off("tokenUpdated");
@@ -906,6 +918,7 @@ export default function Game({ init }: { init: Init }) {
       socket.off("drawingMoved");
       socket.off("drawingFx", onDrawingFx);
             socket.off("pinged");
+      socket.off("moveRuler");
       socket.off("chat");
     };
   }, [applyView, fitMap, me.id, isGm]);
@@ -925,6 +938,13 @@ export default function Game({ init }: { init: Init }) {
   });
     // ---------- rulers ----------
   const tokenCenter = (t: Token): Pt => ({ x: t.x + (t.size * CELL) / 2, y: t.y + (t.size * CELL) / 2 });
+  // Moving a token: where its drag started (its centre); the line and distance are drawn to where it is now
+  const [moveRuler, setMoveRuler] = useState<{ id: string; ax: number; ay: number; done?: boolean } | null>(null);
+  const moveRulerTimer = useRef<number | undefined>(undefined);
+  // GM: players' tokens being dragged right now (from the server): where each drag started
+  const [remoteRulers, setRemoteRulers] = useState<Record<string, { ax: number; ay: number; done?: boolean }>>({});
+  const remoteRulerTimers = useRef<Record<string, number>>({});
+  const moveRulerSent = useRef<string | null>(null); // player: the drag the GM was told about
 
   // With "Snap to grid" on, ruler points go to the middle of a square
   const snapPoint = (m: Pt): Pt => {
@@ -1074,6 +1094,13 @@ export default function Game({ init }: { init: Init }) {
     const end = snap ? snapPos(dims.current, t.size, last.x, last.y) : last;
     setTokens((all) => (all[g.id] ? { ...all, [g.id]: { ...all[g.id], x: end.x, y: end.y } } : all));
     socket.emit("move", { id: g.id, x: end.x, y: end.y });
+    setMoveRuler((r) => (r && r.id === g.id ? { ...r, done: true } : r));
+    if (moveRulerSent.current === g.id) {
+      socket.emit("moveRuler", { tokenId: g.id, done: true });
+      moveRulerSent.current = null;
+    }
+    window.clearTimeout(moveRulerTimer.current);
+    moveRulerTimer.current = window.setTimeout(() => setMoveRuler(null), 1500);
   };
 
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -1248,6 +1275,12 @@ export default function Game({ init }: { init: Init }) {
       const m = toMap(p);
       const pos = clampPos(dims.current, t.size, m.x - g.dx, m.y - g.dy);
       dragPos.current = pos;
+      if (!moveRuler || moveRuler.id !== g.id || moveRuler.done) window.clearTimeout(moveRulerTimer.current);
+      setMoveRuler((r) => (r && r.id === g.id && !r.done ? r : { id: g.id, ax: t.x + (t.size * CELL) / 2, ay: t.y + (t.size * CELL) / 2 }));
+      if (!isGm && moveRulerSent.current !== g.id) {
+        moveRulerSent.current = g.id;
+        socket.emit("moveRuler", { tokenId: g.id, ax: t.x + (t.size * CELL) / 2, ay: t.y + (t.size * CELL) / 2 });
+      }
       setTokens((all) => (all[g.id] ? { ...all, [g.id]: { ...all[g.id], x: pos.x, y: pos.y } } : all));
       const now = Date.now();
       if (now - lastEmit.current > 40) {
@@ -1407,16 +1440,12 @@ export default function Game({ init }: { init: Init }) {
     setBusy("");
   };
 
-  const createInvite = () =>
-    socket.emit("createInvite", { hours: inviteHours, maxUses: inviteUses }, (r: { error?: string }) =>
-      setInviteError(r?.error ?? "")
-    );
 
   const removePlayer = (id: string, name: string) => {
     if (
       !window.confirm(
         `Remove ${name} from the table?\n\nTheir token(s) stay on the map and go back to you. ` +
-          `To stop them joining again, also revoke the invite link they used.`
+          `To stop them joining again, change the room password.`
       )
     ) {
       return;
@@ -1530,6 +1559,37 @@ export default function Game({ init }: { init: Init }) {
     <line x1={x} y1={y} x2={x + 0.01} y2={y} stroke={color} strokeLinecap="round" style={{ strokeWidth: sc(11) }} />
   );
 
+  // A dragged token: start -> now, "30 ft · 6 sq" (a diagonal step counts as one square, as in D&D 5e)
+  const moveSvg = (() => {
+    // mine, and (GM) the players' drags
+    const all: { key: string; id: string; ax: number; ay: number }[] = [];
+    if (moveRuler) all.push({ key: "me", id: moveRuler.id, ax: moveRuler.ax, ay: moveRuler.ay });
+    if (isGm) for (const [id, r] of Object.entries(remoteRulers)) if (!moveRuler || moveRuler.id !== id) all.push({ key: id, id, ax: r.ax, ay: r.ay });
+    const lines = all.map(({ key, id, ax, ay }) => {
+      const t = tokens[id];
+      if (!t) return null;
+      const b = tokenCenter(t);
+      const dx = Math.abs(b.x - ax);
+      const dy = Math.abs(b.y - ay);
+      if (Math.hypot(dx, dy) < CELL / 3) return null;
+      const sq = Math.round(Math.max(dx, dy) / CELL);
+      const ft = Math.round(sq * measure.ftPerSquare * 10) / 10;
+      return (
+        <g key={key}>
+          <line
+            x1={ax} y1={ay} x2={b.x} y2={b.y}
+            stroke="#e74c3c" strokeLinecap="round" opacity={0.9} style={{ strokeWidth: sc(3) }}
+          />
+          {dot(ax, ay, "#e74c3c")}
+          <text x={(ax + b.x) / 2} y={(ay + b.y) / 2} dy="-0.7em" textAnchor="middle" style={{ ...labelStyle, fill: "#c0392b" }}>
+            {key === "me" ? "" : `${t.label}: `}{ft} ft · {sq} sq
+          </text>
+        </g>
+      );
+    }).filter(Boolean);
+    return lines.length ? <>{lines}</> : null;
+  })();
+
   const rulerSvg = (() => {
     if (!ruler) return null;
 
@@ -1630,7 +1690,6 @@ export default function Game({ init }: { init: Init }) {
     centerOn(ownTokens[next]);
   };
 
-  const inviteLink = (code: string) => `${window.location.origin}/?join=${code}`;
 
   // Grid lines: a dark and a light line together so they show on any picture
   const gridImage = map.image
@@ -1970,6 +2029,15 @@ export default function Game({ init }: { init: Init }) {
               />
             );
           })}
+          {/* a dragged token's distance (only the one who drags sees it) */}
+          {moveSvg && (
+            <svg
+              width={map.w} height={map.h}
+              style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", zIndex: 99996, overflow: "visible" }}
+            >
+              {moveSvg}
+            </svg>
+          )}
           {/* rulers (only you see them) */}
           {rulerSvg && (
             <svg
@@ -2089,18 +2157,19 @@ export default function Game({ init }: { init: Init }) {
       <WeatherLayer weather={weather.state} reduce={weather.reduce} />
       {/* ---------- ruler buttons and dice button ---------- */}
       <div style={{ position: "absolute", top: 62, left: 12, zIndex: 95, display: "flex", flexDirection: "column", gap: 8 }}>
-        {RULER_BUTTONS.map((b) => {
-          const on = tool === b.id;
+        {(() => {
+          // One Ruler button: it turns the last used ruler on or off; the bar it opens switches between the three
+          const on = tool !== "none";
+          const cur = RULER_BUTTONS.find((b) => b.id === (on ? tool : lastRuler)) ?? RULER_BUTTONS[0];
           return (
             <button
-              key={b.id}
-              title={b.label}
-              aria-label={b.label}
+              title="Ruler (line, circle, ranges)"
+              aria-label="Ruler" aria-pressed={on}
               onClick={() => {
                 setMenuOpen(false);
                 setPolyMode(false);
                 setPolyPoints([]);
-                setTool((cur) => (cur === b.id ? "none" : b.id));
+                setTool((t) => (t === "none" ? lastRuler : "none"));
               }}
               style={{
                 ...floating, width: 40, height: 40, borderRadius: "50%", padding: 0, cursor: "pointer",
@@ -2109,12 +2178,12 @@ export default function Game({ init }: { init: Init }) {
               }}
             >
               <img
-                src={b.src} alt="" width={22} height={22} draggable={false}
+                src={cur.src} alt="" width={22} height={22} draggable={false}
                 style={{ mixBlendMode: "multiply", pointerEvents: "none" }}
               />
             </button>
           );
-        })}
+        })()}
         <button
           title="Dice"
           aria-label="Dice"
@@ -2160,6 +2229,7 @@ export default function Game({ init }: { init: Init }) {
       
       {isGm && <MapNotesButton api={notes} floating={floating} draft={noteDraft} setDraft={setNoteDraft} />}
       {isGm && <FxButton api={fx} floating={floating} />}
+      {isGm && <GroupRollButton floating={floating} />}
       <WeatherButton api={weather} isGm={isGm} floating={floating} />
       {/* ---------- a drawing is selected (GM) ---------- */}
       {isGm && !polyMode && selectedDrawing && drawings.some((d) => d.id === selectedDrawing) && (
@@ -2216,6 +2286,26 @@ export default function Game({ init }: { init: Init }) {
             display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap",
           }}
         >
+          <span style={{ display: "inline-flex", gap: 4 }}>
+            {RULER_BUTTONS.map((b) => (
+              <button
+                key={b.id} title={b.label} aria-label={b.label} aria-pressed={tool === b.id}
+                onClick={() => {
+                  setLastRuler(b.id);
+                  setPolyMode(false);
+                  setPolyPoints([]);
+                  setTool(b.id);
+                }}
+                style={{
+                  width: 32, height: 32, padding: 0, borderRadius: 8, cursor: "pointer",
+                  display: "inline-flex", alignItems: "center", justifyContent: "center",
+                  border: tool === b.id ? "2px solid #f1c40f" : "1px solid #bbb", background: tool === b.id ? "#fff6cc" : "#fff",
+                }}
+              >
+                <img src={b.src} alt="" width={20} height={20} draggable={false} style={{ mixBlendMode: "multiply", pointerEvents: "none" }} />
+              </button>
+            ))}
+          </span>
           <span>{tool !== "none" ? TOOL_HELP[tool] : "A measurement is on the map."}</span>
           <button onClick={() => setTool("none")} disabled={tool === "none"}>Stop</button>
           <button onClick={() => setRuler(null)} disabled={!ruler}>Clear</button>
@@ -2358,6 +2448,7 @@ export default function Game({ init }: { init: Init }) {
           </div>
           <div style={{ fontSize: 12, color: "var(--vtt-subtext, #555)", marginTop: 2 }}>
             {me.name} ({isGm ? "GM" : "player"}){" "}
+            {isGm && <button onClick={leaveRoom} title="Back to all your game rooms">My rooms</button>}{" "}
             <button onClick={signOut}>Sign out</button>
           </div>
           <div style={{ ...row, marginTop: 10 }}>
@@ -3046,7 +3137,7 @@ export default function Game({ init }: { init: Init }) {
                 <div style={{ fontWeight: 600 }}>Maps {tier ? `${tier.mapCount} / ${tier.maxMaps}` : ""}</div>
                 {tier && (
                   <div style={{ fontSize: 12, color: "var(--vtt-subtext, #777)" }}>
-                    {TIER_NAMES[tier.tier]} tier · pictures use {fmtMb(tier.usedBytes)} of {tier.storageMb} MB
+                    {TIER_NAMES[tier.tier]} tier · pictures use {fmtMb(tier.usedBytes)} of {tier.storageMb} MB (all your rooms)
                   </div>
                 )}
                 {libNote && <div style={{ fontSize: 13, color: "#1a5fb4", marginTop: 4 }}>{libNote}</div>}
@@ -3189,59 +3280,7 @@ export default function Game({ init }: { init: Init }) {
             {/* GM: invite links and players */}
             {isGm && (
               <div style={show("invite")}>
-                <div style={row}>
-                  <select value={inviteHours} onChange={(e) => setInviteHours(Number(e.target.value))}>
-                    <option value={1}>Expires in 1 hour</option>
-                    <option value={24}>Expires in 24 hours</option>
-                    <option value={168}>Expires in 7 days</option>
-                  </select>
-                  <label style={{ fontSize: 13 }}>
-                    Max uses{" "}
-                    <input
-                      type="number" min={1} max={20} value={inviteUses} style={{ width: 50 }}
-                      onChange={(e) => setInviteUses(Number(e.target.value))}
-                    />
-                  </label>
-                  <button onClick={createInvite}>Create link</button>
-                </div>
-                {inviteError && <div style={{ color: "#c0392b", fontSize: 13, marginTop: 4 }}>{inviteError}</div>}
-
-                {[...invites].reverse().map((i) => {
-                  const usable = i.expiresAt > Date.now() && i.uses < i.maxUses;
-                  const state = usable ? "Active" : i.uses >= i.maxUses ? "Full" : "Expired";
-                  const joined = i.usedBy ?? [];
-                  return (
-                    <div key={i.code} style={{ marginTop: 10, opacity: usable ? 1 : 0.7 }}>
-                      <div style={row}>
-                        <input readOnly value={inviteLink(i.code)} style={{ flex: 1, minWidth: 120 }} />
-                        {usable && (
-                          <button onClick={() => navigator.clipboard.writeText(inviteLink(i.code))}>Copy</button>
-                        )}
-                        <button onClick={() => socket.emit("revokeInvite", i.code)}>{usable ? "Revoke" : "Remove"}</button>
-                      </div>
-                      <div style={{ fontSize: 11, color: "var(--vtt-subtext, #777)" }}>
-                        {state} · used {i.uses}/{i.maxUses} · expires {new Date(i.expiresAt).toLocaleString()}
-                      </div>
-                      {joined.length > 0 && (
-                        <div style={{ fontSize: 12, marginTop: 2 }}>
-                          Joined:{" "}
-                          {joined.map((u, idx) => {
-                            const gone = !members.some((m) => m.id === u.id);
-                            return (
-                              <span key={u.id} title={new Date(u.ts).toLocaleString()}>
-                                {idx > 0 ? ", " : ""}
-                                <span style={gone ? { textDecoration: "line-through", color: "var(--vtt-subtext, #999)" } : undefined}>
-                                  {u.name}
-                                  {gone ? " (removed)" : ""}
-                                </span>
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                <RoomInvite roomId={init.campaign.id ?? ""} hasPassword={!!init.campaign.hasPassword} />
 
                 <div style={{ marginTop: 18, fontWeight: 600 }}>Players ({players.length})</div>
                 {players.length === 0 && <div style={{ color: "var(--vtt-subtext, #777)", fontSize: 13 }}>Nobody has joined yet.</div>}
@@ -3267,6 +3306,7 @@ export default function Game({ init }: { init: Init }) {
       )}
 
       <SafetyAlerts isGm={isGm} />
+      <GroupRollLayer isGm={isGm} meId={me.id} />
       {pwOpen && <ChangePassword onClose={() => setPwOpen(false)} />}
       {/* hidden file pickers (GM) */}
       {isGm && (
@@ -3283,4 +3323,4 @@ export default function Game({ init }: { init: Init }) {
       )}
     </div>
   );
-}
+}

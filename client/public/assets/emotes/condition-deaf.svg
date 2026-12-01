@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Deaf condition</title>
+  <path d="M48 20 C60 6 98 6 105 40 C110 64 97 76 87 86 C79 94 81 110 67 116 C55 121 42 114 42 102 C42 96 46 92 46 86 L44 70 C40 52 38 30 48 20 Z" fill="#e0bb95" stroke="#a87c55" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M55 31 C68 18 95 24 95 46 C95 62 81 70 75 76 C69 82 71 94 62 99" fill="none" stroke="#b98a60" stroke-width="5" stroke-linecap="round"/>
+  <path d="M61 50 C70 44 80 52 75 61 C72 67 64 68 62 75" fill="none" stroke="#b98a60" stroke-width="5" stroke-linecap="round"/>
+  <line x1="106" y1="18" x2="22" y2="110" stroke="#ffffff" stroke-width="18" stroke-linecap="round"/>
+  <line x1="106" y1="18" x2="22" y2="110" stroke="#e53935" stroke-width="11" stroke-linecap="round"/>
+</svg>

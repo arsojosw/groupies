@@ -3,12 +3,15 @@ import { socket } from "./socket";
 
 // Safety-tool alerts (a player turned on ‼️ ⚠️ or ⛔️ on their token): bubbles at the top of the screen.
 // ‼️ "request attention" goes to everyone, ⚠️ / ⛔️ "request stop the game" to the GM only.
+// 📴 "is away from the table" and 👋 "is back at the table" go to the GM only.
 // They stay until the GM closes them (players have no close button).
 type Alert = { id: string; kind: string; name: string; text: string; ts: number; toAll: boolean };
 const LOOK: Record<string, { icon: string; bg: string; border: string }> = {
   alert: { icon: "‼️", bg: "#fff4d6", border: "#e67e22" },
   warning: { icon: "⚠️", bg: "#fff8c4", border: "#d4ac0d" },
   stop: { icon: "⛔️", bg: "#fdecea", border: "#c0392b" },
+  away: { icon: "📴", bg: "#eef1f5", border: "#7f8c8d" },
+  back: { icon: "👋", bg: "#e9f7ef", border: "#27ae60" },
 };
 
 export function SafetyAlerts({ isGm }: { isGm: boolean }) {

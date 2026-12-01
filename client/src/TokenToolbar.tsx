@@ -3,7 +3,8 @@ import type { CSSProperties, PointerEvent as RPointerEvent, ReactNode } from "re
 import type { Token } from "./types";
 import type { TokenFx } from "./useFx";
 import { TOKEN_FX } from "./fxPresets";
-import { EMOTES, emoteIcon } from "./emotes";
+import { EMOTES, MAX_COLORS, MAX_EMOTES, emoteColor, emoteIcon, emoteImg, emoteList, loadColors, saveColors } from "./emotes";
+import { createPortal } from "react-dom";
 
 // The bar under a selected token, on the map (like Owlbear Rodeo), plus a rotate handle above it.
 // It lives inside the map layer, so it follows the token; "var(--inv)" keeps its size on screen at any zoom.
@@ -46,6 +47,14 @@ const btn = (on = false): CSSProperties => ({
   background: on ? "#f1c40f55" : "transparent", color: "#fff",
 });
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+// An emoticon, or a colour circle ("color:#rrggbb")
+function EmoteGlyph({ id, size }: { id: string; size: number }) {
+  const c = emoteColor(id);
+  const img = emoteImg(id);
+  if (img) return <img src={img} alt="" draggable={false} style={{ width: size * 1.15, height: size * 1.15, display: "block" }} />;
+  if (c) return <span style={{ display: "inline-block", width: size, height: size, borderRadius: "50%", background: c, border: "2px solid #fff", boxShadow: "0 0 0 1px #0004" }} />;
+  return <span style={{ fontSize: size, lineHeight: 1 }}>{emoteIcon(id)}</span>;
+}
 
 function Btn({ title, onClick, on, children, disabled }: { title: string; onClick: () => void; on?: boolean; children: ReactNode; disabled?: boolean }) {
   return (
@@ -65,7 +74,7 @@ export function TokenToolbar(props: {
   effects?: TokenFx; // looping effects / aura on this token
   setEffects?: (fx: TokenFx) => void;
   emote?: (id: string) => void; // turn an emoticon on the token on (or off: the same one again)
-  activeEmote?: string; // the emoticon the token shows now
+  activeEmote?: string | string[]; // the emoticons the token shows now (up to 3)
   reorder: (op: "up" | "down") => void;
   pickImage: () => void;
   clearImage: () => void;
@@ -78,6 +87,9 @@ export function TokenToolbar(props: {
   const [confirmDel, setConfirmDel] = useState(false);
   const [fxOpen, setFxOpen] = useState(false);
   const [emoOpen, setEmoOpen] = useState(false);
+  const active = emoteList(props.activeEmote); // the token's emoticons (up to 3)
+  const [colors, setColors] = useState<string[]>(loadColors); // the player's own colour circles
+  const [pick, setPick] = useState("#3498db");
   const colorTimer = useRef<number | null>(null);
   const drag = useRef<{ cx: number; cy: number; rot: number; last: number } | null>(null);
   useEffect(() => { setMore(false); setConfirmDel(false); setFxOpen(false); setEmoOpen(false); }, [t.id]);
@@ -232,7 +244,7 @@ export function TokenToolbar(props: {
           )}
           {props.emote && (
             <Btn title={props.activeEmote ? "Emoticon (on: click it again in the list to turn it off)" : "Emoticon (everyone sees it on the token)"} on={emoOpen} onClick={() => { setEmoOpen((v) => !v); setFxOpen(false); setMore(false); }}>
-              {props.activeEmote ? <span style={{ fontSize: 20, lineHeight: 1 }}>{emoteIcon(props.activeEmote)}</span> : <Icon d={P.smile} />}
+              {active.length ? <EmoteGlyph id={active[active.length - 1]} size={20} /> : <Icon d={P.smile} />}
             </Btn>
           )}
           {isGm && (
@@ -255,45 +267,110 @@ export function TokenToolbar(props: {
           )}
         </div>
 
-        {emoOpen && props.emote && (
+        {/* The emoticon list sits at the top left of the screen (next to the menu button), not on the token,
+            so it has room to grow. A portal, so the map's zoom does not move it; events still reach this toolbar. */}
+        {emoOpen && props.emote && createPortal(
           <div
             role="menu" aria-label="Emoticons"
+            onPointerDown={stop} onDoubleClick={stop} onWheel={stop}
             style={{
+              position: "fixed", top: 12, left: 64, zIndex: 150000, maxHeight: "calc(100vh - 24px)", overflowY: "auto",
+              maxWidth: "calc(100vw - 76px)",
               background: "var(--vtt-bg, #fff)", color: "var(--vtt-text, #222)", borderRadius: 10, padding: 6,
               boxShadow: "0 3px 12px #0006", display: "flex", flexDirection: "column", gap: 6,
             }}
           >
-            {[EMOTES.filter((e) => e.safety), EMOTES.filter((e) => !e.safety)].map((group, gi) => (
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <b style={{ flex: 1, fontSize: 13, marginLeft: 2 }}>
+                {props.token.label}{" "}
+                <span style={{ fontWeight: 400, fontSize: 11, color: "var(--vtt-subtext, #777)" }}>
+                  {active.length}/{MAX_EMOTES} on · up to {MAX_EMOTES} at once, click one again to take it off
+                </span>
+              </b>
+              <button
+                onClick={() => setEmoOpen(false)} aria-label="Close emoticons" title="Close"
+                style={{ width: 24, height: 24, padding: 0, borderRadius: "50%", border: "1px solid var(--vtt-border, #bbb)", background: "transparent", color: "inherit", cursor: "pointer", lineHeight: 1 }}
+              >
+                ✕
+              </button>
+            </div>
+            {[EMOTES.filter((e) => e.safety || e.vote), EMOTES.filter((e) => !e.safety && !e.vote && !e.hidden)].map((group, gi) => (
               <div key={gi}>
                 <div style={{ fontSize: 11, color: "var(--vtt-subtext, #777)", margin: "0 2px 3px" }}>
-                  {gi === 0 ? (isGm ? "Safety tools (players' ones alert you)" : "Safety tools (tell the GM)") : "Emoticons"}
+                  {gi === 0 ? (isGm ? "Safety tools and vote (players' ones alert you)" : "Safety tools and vote") : "Emoticons"}
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 36px)", gap: 4 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(8, min(36px, calc((100vw - 120px) / 8)))", gap: 4 }}>
                   {group.map((e) => {
-                    const on = props.activeEmote === e.id;
+                    const on = active.includes(e.id);
                     return (
                       <button
                         key={e.id} role="menuitemcheckbox" aria-checked={on} title={on ? `${e.label} (on: click to turn off)` : e.label} aria-label={e.label}
-                        onClick={() => { props.emote!(e.id); setEmoOpen(false); }}
+                        onClick={() => props.emote!(e.id)}
                         style={{
-                          width: 36, height: 36, padding: 0, fontSize: 22, lineHeight: 1, borderRadius: 8, cursor: "pointer",
-                          border: on ? "2px solid #f1c40f" : e.safety ? "1px solid var(--vtt-border, #ddd)" : "2px solid transparent",
+                          width: "100%", aspectRatio: "1 / 1", padding: 0, fontSize: 22, lineHeight: 1, borderRadius: 8, cursor: "pointer",
+                          border: on ? "2px solid #f1c40f" : e.safety || e.vote ? "1px solid var(--vtt-border, #ddd)" : "2px solid transparent",
                           background: on ? "#f1c40f33" : "transparent",
                         }}
                       >
-                        {e.icon}
+                        {e.img ? <img src={e.img} alt="" draggable={false} style={{ width: "78%", height: "78%", display: "block", margin: "auto" }} /> : e.icon}
                       </button>
                     );
                   })}
                 </div>
               </div>
             ))}
-            {props.activeEmote && (
-              <button onClick={() => { props.emote!(props.activeEmote!); setEmoOpen(false); }} style={{ alignSelf: "flex-end", fontSize: 12 }}>
-                Turn off {emoteIcon(props.activeEmote)}
+            {/* the player's own colour circles (kept in this browser): pick a colour, Add, then click a circle */}
+            <div>
+              <div style={{ fontSize: 11, color: "var(--vtt-subtext, #777)", margin: "0 2px 3px" }}>Colour circles</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(8, min(36px, calc((100vw - 120px) / 8)))", gap: 4 }}>
+                {colors.map((c) => {
+                  const id = `color:${c}`;
+                  const on = active.includes(id);
+                  return (
+                    <span key={c} style={{ position: "relative" }}>
+                      <button
+                        role="menuitemcheckbox" aria-checked={on} title={on ? "Colour circle (on: click to turn off)" : `Colour circle ${c}`} aria-label={`Colour circle ${c}`}
+                        onClick={() => props.emote!(id)}
+                        style={{
+                          width: "100%", aspectRatio: "1 / 1", padding: 0, borderRadius: 8, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
+                          border: on ? "2px solid #f1c40f" : "2px solid transparent", background: on ? "#f1c40f33" : "transparent",
+                        }}
+                      >
+                        <EmoteGlyph id={id} size={24} />
+                      </button>
+                      <button
+                        title="Remove this colour" aria-label={`Remove colour ${c}`}
+                        onClick={() => setColors((l) => { const n = l.filter((x) => x !== c); saveColors(n); return n; })}
+                        style={{ position: "absolute", top: -3, right: -3, width: 15, height: 15, padding: 0, borderRadius: "50%", border: "1px solid #999", background: "#fff", color: "#c0392b", fontSize: 9, lineHeight: 1, cursor: "pointer" }}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  );
+                })}
+                {colors.length < MAX_COLORS && (
+                  <span style={{ gridColumn: "span 3", display: "flex", alignItems: "center", gap: 4 }}>
+                    <input
+                      type="color" value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Pick a colour"
+                      style={{ width: 34, height: 30, padding: 0, border: "1px solid var(--vtt-border, #bbb)", borderRadius: 6, background: "transparent", cursor: "pointer" }}
+                    />
+                    <button
+                      title="Add this colour as a circle" style={{ fontSize: 12, padding: "3px 8px" }}
+                      onClick={() => setColors((l) => { const c = pick.toLowerCase(); const n = l.includes(c) ? l : [...l, c]; saveColors(n); return n; })}
+                    >
+                      + Add
+                    </button>
+                  </span>
+                )}
+              </div>
+            </div>
+            {active.length > 0 && (
+              <button onClick={() => props.emote!("clear")} style={{ alignSelf: "flex-end", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                Turn off all {active.map((a) => <EmoteGlyph key={a} id={a} size={14} />)}
               </button>
             )}
-          </div>
+          </div>,
+          document.body,
         )}
 
         {fxOpen && props.setEffects && (() => {

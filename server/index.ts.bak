@@ -1567,7 +1567,8 @@ io.on("connection", (socket) => {
 
   registerThemeHandlers(socket, { camp, isGm, save, broadcast: (ev, payload) => io.to(everyone(camp)).emit(ev, payload) });
   registerFxHandlers(socket, {
-    camp, isGm, accId: acc.id, save, accName: acc.name, paid: () => (db.accounts[baseOf(camp).gmId]?.tier ?? "free") !== "free",
+    camp, isGm, accId: acc.id, save, accName: acc.name,
+    postAction: (text: string) => postMsg(camp, acc, { to: null, kind: "action", text }), // batch 62: Away / back in the chat paid: () => (db.accounts[baseOf(camp).gmId]?.tier ?? "free") !== "free",
     toMap: (ev, payload, gmOnly) => io.to(mapRooms(camp, gmOnly ? "gm" : "all")).emit(ev, payload),
     toCamp: (ev, payload, gmOnly) => io.to(gmOnly ? gmRoom(baseOf(camp)) : everyone(baseOf(camp))).emit(ev, payload),
   });
@@ -1576,6 +1577,32 @@ io.on("connection", (socket) => {
     toAll: (ev, payload) => io.to(everyone(baseOf(camp))).emit(ev, payload),
     postRoll: (roll) => postMsg(camp, acc, { to: null, kind: "roll", roll }),
     postAction: (text) => postMsg(camp, acc, { to: null, kind: "action", text }),
+    initiative: { // group initiative: the list of the open map (started like the Start initiative button)
+      die: () => initDie(baseOf(camp)),
+      ensure: () => {
+        const b = baseOf(camp);
+        const init = initOf(b);
+        if (init.active) return false;
+        init.active = true;
+        init.startedAt = Date.now();
+        init.round = 1;
+        init.currentId = null;
+        init.entries = Object.values(b.tokens).map((t) => ({ tokenId: t.id, value: null }));
+        save();
+        sendInitiative(b);
+        return true;
+      },
+      set: (tokenId, value) => {
+        const b = baseOf(camp);
+        const init = initOf(b);
+        if (!init.active || !b.tokens[tokenId]) return;
+        let e = init.entries.find((x) => x.tokenId === tokenId);
+        if (!e) init.entries.push((e = { tokenId, value: null }));
+        e.value = clamp(Math.round(value), -99, 999);
+        save();
+        sendInitiative(b);
+      },
+    },
   });
   registerCastHandlers(socket, {
     camp: baseOf(camp), acc, isGm, save, changed: (id) => notifySheet(baseOf(camp), id),

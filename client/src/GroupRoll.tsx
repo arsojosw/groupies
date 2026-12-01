@@ -15,7 +15,7 @@ export type GroupRoll = {
   id: string; mode: "check" | "save" | "skill" | "dice" | "initiative"; key?: string; sides: number; dc: number;
   title: string; target: string; people: Person[]; done: boolean; outcome?: string; startedAt: number;
 };
-type Setup = { ok?: boolean; error?: string; engine: string; people: string[]; abilities: { id: string; name: string }[]; skills: { id: string; name: string }[]; dice: number[]; initiative?: boolean };
+type Setup = { ok?: boolean; error?: string; engine: string; people: { tokenId: string; name: string }[]; min?: number; max?: number; abilities: { id: string; name: string }[]; skills: { id: string; name: string }[]; dice: number[]; initiative?: boolean };
 type Reply = { ok?: boolean; error?: string };
 
 const call = <T extends Reply>(ev: string, payload?: unknown): Promise<T> =>
@@ -39,12 +39,14 @@ export function GroupRollButton({ floating }: { floating: CSSProperties }) {
   const [dc, setDc] = useState(15);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [chosen, setChosen] = useState<string[]>([]); // token ids of the characters who roll
   useEffect(() => {
     if (!open) return;
     setErr("");
     call<Setup>("groupRollSetup").then((r) => {
       if (r.error) return setErr(r.error);
       setSetup(r);
+      setChosen(r.people.slice(0, r.max ?? 7).map((p) => p.tokenId)); // everyone (up to 7) to start with
       if (r.abilities.length && !r.abilities.some((a) => a.id === ability)) setAbility(r.abilities[0].id);
       if (r.skills.length && !r.skills.some((s) => s.id === skill)) setSkill(r.skills[0].id);
     });
@@ -56,7 +58,7 @@ export function GroupRollButton({ floating }: { floating: CSSProperties }) {
     setErr("");
     const r = await call<Reply>(
       "groupRollStart",
-      init ? { mode: "initiative" } : dnd ? { mode, key: mode === "skill" ? skill : ability, dc } : { mode: "dice", sides, dc },
+      { ...(init ? { mode: "initiative" } : dnd ? { mode, key: mode === "skill" ? skill : ability, dc } : { mode: "dice", sides, dc }), tokenIds: chosen },
     );
     setBusy(false);
     if (r.error) return setErr(r.error);
@@ -137,10 +139,55 @@ export function GroupRollButton({ floating }: { floating: CSSProperties }) {
                 />
                 {!dnd && <span style={{ color: "var(--vtt-subtext, #777)" }}>or higher</span>}
               </label>}
-              <div style={{ color: "var(--vtt-subtext, #666)" }}>
-                {setup.people.length ? <>Rolling: {setup.people.join(", ")}</> : "No player tokens on this map."}
-              </div>
-              <button disabled={busy || !setup.people.length} onClick={start} style={{ fontWeight: 700, alignSelf: "flex-start" }}>
+              {/* who rolls: ✕ takes a character out, "Select all" puts every player token of the map back (7 at most) */}
+              {(() => {
+                const min = setup.min ?? 2, max = setup.max ?? 7;
+                const ins = setup.people.filter((p) => chosen.includes(p.tokenId));
+                const outs = setup.people.filter((p) => !chosen.includes(p.tokenId));
+                const chip: CSSProperties = {
+                  display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 4px 2px 8px", borderRadius: 12, fontSize: 12,
+                  border: "1px solid var(--vtt-border, #bbb)", background: "var(--vtt-bg, #fff)",
+                };
+                const x: CSSProperties = { width: 18, height: 18, padding: 0, borderRadius: "50%", border: "none", background: "transparent", color: "#c0392b", cursor: "pointer", fontSize: 11, lineHeight: 1 };
+                return (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span style={{ flex: 1, color: "var(--vtt-subtext, #666)" }}>Rolling ({ins.length})</span>
+                      <button
+                        style={{ fontSize: 12, padding: "2px 8px" }} disabled={!setup.people.length}
+                        title={`Every player token on this map (${max} at most)`}
+                        onClick={() => setChosen(setup.people.slice(0, max).map((p) => p.tokenId))}
+                      >
+                        Select all
+                      </button>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                      {ins.map((p) => (
+                        <span key={p.tokenId} style={chip}>
+                          {p.name}
+                          <button style={x} title={`Take ${p.name} out of this roll`} aria-label={`Remove ${p.name}`} onClick={() => setChosen((c) => c.filter((id) => id !== p.tokenId))}>✕</button>
+                        </span>
+                      ))}
+                      {!ins.length && <span style={{ color: "var(--vtt-subtext, #777)" }}>{setup.people.length ? "Nobody chosen" : "No player tokens on this map."}</span>}
+                    </div>
+                    {outs.length > 0 && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        {outs.map((p) => (
+                          <button
+                            key={p.tokenId} style={{ ...chip, padding: "2px 8px", opacity: 0.65, cursor: ins.length >= max ? "not-allowed" : "pointer", color: "inherit" }}
+                            disabled={ins.length >= max} title={ins.length >= max ? `${max} at most` : `Put ${p.name} back in`}
+                            onClick={() => setChosen((c) => [...c, p.tokenId])}
+                          >
+                            + {p.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {ins.length < min && <div style={{ color: "#c0392b", fontSize: 12 }}>A group roll needs at least {min} characters.</div>}
+                  </div>
+                );
+              })()}
+              <button disabled={busy || chosen.length < (setup.min ?? 2)} onClick={start} style={{ fontWeight: 700, alignSelf: "flex-start" }}>
                 Start group roll
               </button>
             </>

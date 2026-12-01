@@ -9,6 +9,7 @@ import { TrashIcon } from "./TrashIcon";
 import { requestClass } from "./classRequest";
 import { Boxes, CastDialog, SpellSlots, castCall } from "./SpellSlots";
 import { RestButtons } from "./Rest";
+import { CharacterWizard } from "./CharacterWizard";
 
 // number fields of the sheet have no up / down arrows (type the number)
 const NO_SPIN_CSS = ".vtt-nospin::-webkit-inner-spin-button,.vtt-nospin::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.vtt-nospin{-moz-appearance:textfield;appearance:textfield}";
@@ -429,8 +430,28 @@ function Node({ node, ctx }: { node: LayoutNode; ctx: Ctx }) {
         </div>
       );
     case "import":
-      return <ImportPanel formats={node.formats} sheet={ctx.sheet} api={ctx.api} canEdit={ctx.canEdit("*")} isGm={ctx.isGm} />;
+      return (
+        <>
+          {/* D&D 5e: the step-by-step character maker (CharacterWizard.tsx) */}
+          {ctx.rs.fields.some((f) => f.id === "className") && ctx.canEdit("*") && <WizardBox ctx={ctx} />}
+          <ImportPanel formats={node.formats} sheet={ctx.sheet} api={ctx.api} canEdit={ctx.canEdit("*")} isGm={ctx.isGm} />
+        </>
+      );
   }
+}
+
+function WizardBox({ ctx }: { ctx: Ctx }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ ...box, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <div style={{ flex: 1, minWidth: 200 }}>
+        <div style={{ fontWeight: 600 }}>Create a character step by step</div>
+        <div style={gray}>Name, ability scores, race, background, class and starting equipment (or gold), then all of it goes on this sheet.</div>
+      </div>
+      <button style={{ fontWeight: 700, padding: "6px 12px" }} onClick={() => setOpen(true)}>✨ Start</button>
+      {open && <CharacterWizard api={ctx.api} sheet={ctx.sheet} onClose={() => setOpen(false)} />}
+    </div>
+  );
 }
 
 // ---------- the picture of the character (the GM uploads it; everybody who sees the sheet sees it) ----------

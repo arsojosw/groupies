@@ -30,7 +30,7 @@ export type Invite = {
   usedBy?: { id: string; name: string; ts: number }[];
 };
 export type Init = {
-  me: Me; campaign: { name: string }; map: MapInfo; members: Member[];
+  me: Me; campaign: { name: string; id?: string; hasPassword?: boolean }; map: MapInfo; members: Member[];
   tokens: Record<string, Token>; messages: Msg[]; invites?: Invite[];
     initiative: InitiativeState;
   measure: Measure;
@@ -44,6 +44,19 @@ export type GmRow = {
   id: string; username: string; campaign: string; players: number; online: number;
   paid: boolean; paidUntil: number | null; tier: Tier; maps: number;
   createdAt: number; lastLoginAt: number; storage: number;
+  rooms?: number; // game rooms (storage is for all of them together)
+  roomList?: { id: string; name: string; engineName: string; players: number; maps: number; online: number; hasPassword: boolean; storage: number; createdAt: number; lastUsedAt: number }[];
+};
+// A GM's game room, as "My rooms" shows it
+export type RoomRow = {
+  id: string; name: string; engine: string; engineName: string;
+  players: { id: string; name: string; color: string; online: boolean }[];
+  maps: number; mapName: string; online: number; gmOnline: boolean; hasPassword: boolean; storage: number;
+  createdAt: number; lastUsedAt: number;
+};
+export type RoomsPayload = {
+  me: { id: string; name: string }; tier: Tier; storageMb: number; maxMaps: number; usedBytes: number; lastRoomId: string;
+  engines: { id: string; name: string }[]; rooms: RoomRow[];
 };
 export type LogEntry = { id: string; ts: number; actor: string; action: string; target?: string; detail?: string };
 export type AdminInit = {
@@ -59,4 +72,4 @@ export type InitiativeState = {
   order: string[]; // token ids with a value, highest first
   entries: InitEntry[];
 };
-export type Measure = { ftPerSquare: number; melee: number; veryClose: number; close: number; far: number };
+export type Measure = { ftPerSquare: number; melee: number; veryClose: number; close: number; far: number };

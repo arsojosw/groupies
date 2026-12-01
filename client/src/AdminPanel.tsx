@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import { signOut, socket } from "./socket";
 import type { AdminInit, GmRow, LogEntry, Tier, TierSetting } from "./types";
@@ -28,6 +28,10 @@ const ACTIONS: Record<string, string> = {
   "gm.deleted": "Account deleted",
   "player.removed": "GM removed a player",
   "settings.tiers": "Changed tier limits",
+  "room.created": "Created a game room",
+  "room.deleted": "Deleted a game room",
+  "room.password_set": "Set a room password",
+  "room.password_removed": "Removed a room password",
   "admin.login": "Admin signed in",
   "login.lockout": "Sign-in locked (too many failures)",
 };
@@ -70,6 +74,7 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [tempPw, setTempPw] = useState<{ user: string; pw: string } | null>(null);
+  const [openRooms, setOpenRooms] = useState<string | null>(null); // the GM whose rooms are listed
 
   useEffect(() => {
     const upsert = (r: GmRow) =>
@@ -124,7 +129,7 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
 
   const remove = (r: GmRow) => {
     const typed = window.prompt(
-      `Delete ${r.username}, their table "${r.campaign}", ${r.players} player account(s) and ${fmtBytes(r.storage)} of images?\n` +
+      `Delete ${r.username}, their ${r.rooms ?? 1} room(s) "${r.campaign}", ${r.players} player account(s) and ${fmtBytes(r.storage)} of images?\n` +
         `This cannot be undone.\n\nType the username to confirm:`
     );
     if (typed === null) return;
@@ -206,7 +211,7 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
           </div>
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-            <input placeholder="Search username or table" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input placeholder="Search username or room" value={q} onChange={(e) => setQ(e.target.value)} />
             <select value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)}>
               <option value="all">All</option>
               <option value="paid">Paid</option>
@@ -221,7 +226,7 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
               <thead>
                 <tr>
                   <th style={th}>Username</th>
-                  <th style={th}>Table</th>
+                  <th style={th}>Rooms</th>
                   <th style={th}>Tier</th>
                   <th style={th}>Maps</th>
                   <th style={th}>Players</th>
@@ -241,10 +246,17 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
                 )}
                 {shown.map((r) => {
                   const st = statusOf(r);
+                  const roomsOpen = openRooms === r.id;
                   return (
-                    <tr key={r.id}>
+                    <Fragment key={r.id}>
+                    <tr>
                       <td style={td}><b>{r.username}</b></td>
-                      <td style={td}>{r.campaign}</td>
+                      <td style={{ ...td, whiteSpace: "normal", maxWidth: 260 }}>
+                        <button onClick={() => setOpenRooms(roomsOpen ? null : r.id)} title="Show the rooms">
+                          {roomsOpen ? "▾" : "▸"} {r.rooms ?? 1} room{(r.rooms ?? 1) === 1 ? "" : "s"}
+                        </button>
+                        <div style={{ fontSize: 12, color: "#666", marginTop: 2 }}>{r.campaign}</div>
+                      </td>
                       <td style={td}>
                         <select
                           value={r.tier}
@@ -256,7 +268,7 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
                           ))}
                         </select>
                       </td>
-                      <td style={td}>{r.maps} / {limits[r.tier]?.maxMaps ?? "?"}</td>
+                      <td style={td} title={`Up to ${limits[r.tier]?.maxMaps ?? "?"} maps in each room`}>{r.maps}</td>
                       <td style={td}>{r.players}</td>
                       <td style={td}>{r.online}</td>
                       <td style={td}>{fmtBytes(r.storage)} / {limits[r.tier]?.storageMb ?? "?"} MB</td>
@@ -292,6 +304,35 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
                         </div>
                       </td>
                     </tr>
+                    {roomsOpen && (
+                      <tr>
+                        <td style={{ ...td, background: "#fafafa" }} colSpan={11}>
+                          <table style={{ borderCollapse: "collapse", fontSize: 13 }}>
+                            <thead>
+                              <tr>
+                                {["Room", "Game system", "Players", "Online", "Maps", "Password", "Pictures", "Created", "Last used"].map((h) => <th key={h} style={{ ...th, padding: "4px 8px" }}>{h}</th>)}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(r.roomList ?? []).map((x) => (
+                                <tr key={x.id}>
+                                  <td style={{ ...td, padding: "4px 8px" }}><b>{x.name}</b></td>
+                                  <td style={{ ...td, padding: "4px 8px" }}>{x.engineName}</td>
+                                  <td style={{ ...td, padding: "4px 8px" }}>{x.players}</td>
+                                  <td style={{ ...td, padding: "4px 8px" }}>{x.online}</td>
+                                  <td style={{ ...td, padding: "4px 8px" }}>{x.maps}</td>
+                                  <td style={{ ...td, padding: "4px 8px", color: x.hasPassword ? "#1a7f37" : "#b9770e" }}>{x.hasPassword ? "Yes" : "⚠ None"}</td>
+                                  <td style={{ ...td, padding: "4px 8px" }}>{fmtBytes(x.storage)}</td>
+                                  <td style={{ ...td, padding: "4px 8px" }}>{x.createdAt ? fmtDay(x.createdAt) : "-"}</td>
+                                  <td style={{ ...td, padding: "4px 8px" }}>{fmtDate(x.lastUsedAt)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>
@@ -303,8 +344,8 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
       {view === "tiers" && (
         <div>
           <div style={{ fontSize: 13, color: "#555", marginBottom: 10, maxWidth: 640 }}>
-            <b>Max maps</b> is how many maps a GM can keep. <b>Storage</b> is the total size of a GM's uploaded
-            pictures (maps and tokens). Lowering a limit never deletes anything: the GM just cannot add more until
+            <b>Max maps</b> is how many maps a GM can keep in each game room. <b>Storage</b> is the total size of a GM's uploaded
+            pictures (maps and tokens), for all their rooms together. Lowering a limit never deletes anything: the GM just cannot add more until
             they are under the limit. Choose each GM's tier in the GM accounts tab.
           </div>
           <table style={{ borderCollapse: "collapse", fontSize: 14 }}>
@@ -386,4 +427,4 @@ export default function AdminPanel({ init }: { init: AdminInit }) {
       )}
     </div>
   );
-}
+}

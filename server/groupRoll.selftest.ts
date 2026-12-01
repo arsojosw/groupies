@@ -26,6 +26,7 @@ async function main() {
     t.a = tok("a", "Jojo", "p1", { image: "/a.png" });
     t.b = tok("b", "Orc", null);
     t.c = tok("c", "Spy", "p2", { hidden: true });
+    if (engine !== "dnd5e") t.e = tok("e", "Kip", "p2");
     if (engine === "dnd5e") {
       const sheet = (S.createSheet(camp, "p2") as { sheet: any }).sheet;
       S.changeSheet(camp, sheet, { set: "name", value: "Asta" }, GM);
@@ -38,14 +39,14 @@ async function main() {
     const camp = setup("default");
     assert.equal(G.setupOf(camp).engine, "default");
     const r = G.startGroupRoll(camp, { sides: 12, dc: 7 }) as any;
-    assert.deepEqual(r.gr.people.map((p: any) => p.name), ["Jojo"]);
+    assert.deepEqual(r.gr.people.map((p: any) => p.name), ["Jojo", "Kip"]);
     assert.equal(r.gr.title, "Group roll d12");
     assert.match((G.rollFor(camp, { id: r.gr.id, tokenId: "a" }, P2) as any).error, /not your character/);
     const x = G.rollFor(camp, { id: r.gr.id, tokenId: "a" }, P1, () => 9) as any;
     assert.equal(x.roll.total, 9);
     assert.equal(x.roll.label, "Jojo: d12 vs Target 7 ✔");
     assert.equal(x.roll.img, "/a.png");
-    assert.match(x.outcome, /1 of 1 succeeded/);
+    assert.equal(x.outcome, undefined); // Kip has not rolled yet
     assert.match((G.rollFor(camp, { id: r.gr.id, tokenId: "a" }, GM) as any).error, /already rolled/);
   });
   await test("D&D 5e: rolls from the sheet (its modifier), sheet characters first, the sheet's name; GM rolls for anyone", () => {
@@ -78,6 +79,14 @@ async function main() {
     const r2 = G.startGroupRoll(c, { mode: "initiative" }, 10) as any;
     assert.equal(r2.gr.sides, 10);
     assert.equal((G.rollFor(c, { id: r2.gr.id, tokenId: "a" }, P1, (s) => s) as any).roll.total, 10);
+  });
+  await test("the GM picks who rolls: 2 to 7 player characters", () => {
+    const camp = setup("dnd5e");
+    assert.deepEqual(G.setupOf(camp).people.map((x: any) => x.tokenId), ["d", "a"]);
+    assert.match((G.startGroupRoll(camp, { mode: "check", key: "str", dc: 10, tokenIds: ["a"] }) as any).error, /at least 2/);
+    assert.match((G.startGroupRoll(camp, { mode: "check", key: "str", dc: 10, tokenIds: ["a", "b", "c"] }) as any).error, /at least 2/); // GM token, hidden
+    const r = G.startGroupRoll(camp, { mode: "check", key: "str", dc: 10, tokenIds: ["a", "d"] }) as any;
+    assert.deepEqual(r.gr.people.map((x: any) => x.tokenId), ["d", "a"]);
   });
   await test("a closed or replaced group roll cannot be rolled", () => {
     const camp = setup("default");

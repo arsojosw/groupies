@@ -127,6 +127,12 @@ export function FxLayer({ api, drawings, tokens, reduce, ftPerSquare, getView }:
         for (const name of f.list) {
           const p = PRESETS[name];
           if (!p) continue;
+          if (name === "torch") {
+            // a small torch (the map effect's "Small" size) held at the top left of the token
+            const small = 0.6, side = t.size * CELL;
+            out.push({ key: `${id}:torch`, p, kind: "disc", cx: t.x + side * 0.12, cy: t.y + side * 0.12, r: (EMITTER_RADIUS.torch ?? 6) * small, rate: p.rate * small * k });
+            continue;
+          }
           const orbit = !!p.orbit;
           out.push({ key: `${id}:${name}`, p, kind: orbit ? "orbit" : "disc", cx, cy, r: orbit ? r * 1.15 : r * 0.85, rate: p.rate * t.size * k });
         }

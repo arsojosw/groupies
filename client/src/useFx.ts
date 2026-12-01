@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { emoteList } from "./emotes";
 import { socket } from "./socket";
 
 // Particle effects of the open map: token effects / auras, map emitters, and spell-area bursts.
@@ -22,7 +23,7 @@ const call = (event: string, payload: unknown): Promise<{ ok?: boolean; error?: 
 export function useFx() {
   const [tokenFx, setTokenFxState] = useState<Record<string, TokenFx>>({});
   const [emitters, setEmitters] = useState<Emitter[]>([]);
-  const [emotes, setEmotes] = useState<Record<string, string>>({});
+  const [emotes, setEmotes] = useState<Record<string, string[]>>({}); // up to 3 per token
   const [draft, setDraft] = useState<{ kind: string; scale: number; tint?: string } | null>(null);
   const [canTint, setCanTint] = useState(false); // GM on a paid tier: effect colours // GM: an emitter waiting for its spot
   const [selected, select] = useState<string | null>(null); // GM: the emitter picked on the map
@@ -30,11 +31,11 @@ export function useFx() {
 
   useEffect(() => {
     const hello = () =>
-      socket.emit("fxHello", (r: { tokenFx?: Record<string, TokenFx>; emitters?: Emitter[]; emotes?: Record<string, string>; canTint?: boolean }) => {
+      socket.emit("fxHello", (r: { tokenFx?: Record<string, TokenFx>; emitters?: Emitter[]; emotes?: Record<string, string[] | string>; canTint?: boolean }) => {
         setCanTint(r?.canTint === true);
         setTokenFxState(r?.tokenFx ?? {});
         setEmitters(r?.emitters ?? []);
-        setEmotes(r?.emotes ?? {});
+        setEmotes(Object.fromEntries(Object.entries(r?.emotes ?? {}).map(([k, v]) => [k, emoteList(v)])));
       });
     const onScene = () => {
       select(null);
@@ -49,10 +50,11 @@ export function useFx() {
         else delete next[tokenId];
         return next;
       });
-    const onEmote = ({ tokenId, emote }: { tokenId: string; emote: string | null }) =>
+    const onEmote = ({ tokenId, emote, emotes: list }: { tokenId: string; emote: string | null; emotes?: string[] }) =>
       setEmotes((all) => {
         const next = { ...all };
-        if (emote) next[tokenId] = emote;
+        const l = list ? emoteList(list) : emote ? [emote] : [];
+        if (l.length) next[tokenId] = l;
         else delete next[tokenId];
         return next;
       });

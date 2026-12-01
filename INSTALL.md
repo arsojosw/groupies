@@ -1,12 +1,7 @@
-# Batch 60: Name / Ancestry / Background on one row, smaller picture buttons
+# Batch 75: no token action buttons on D&D 5e tables
 
-Install batch 59 first.
-
-## 1. Copy (replace)
-client\src\SheetWindow.tsx -> D:\vtt\client\src\SheetWindow.tsx
-
-## 2. Run the script
+Run:
     cd D:\vtt
-    node apply_batch60.cjs server\rulesets\dnd5e.ts
+    node apply_batch75.cjs client\src\Game.tsx
 
-Restart the server and the client.
+No server change. Restart the client.

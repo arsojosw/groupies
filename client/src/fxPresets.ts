@@ -40,8 +40,9 @@ export const TOKEN_FX: { id: string; label: string; icon: string }[] = [
   { id: "frozen", label: "Frozen", icon: "🧊" },
   { id: "blessed", label: "Blessed", icon: "🌟" },
   { id: "invisible", label: "Invisible", icon: "👻" },
-  { id: "paralyzed", label: "Paralyzed / Stunned", icon: "⚡" },
+  { id: "paralyzed", label: "Stunned", icon: "⚡" }, // electric bolts (the id stays, so saved tokens keep it)
   { id: "concentration", label: "Hexed", icon: "🧿" }, // id kept from before ("Concentration"), so saved tokens keep it
+  { id: "torch", label: "Torch", icon: "🔥" }, // a small torch flame at the token's top left corner
 ];
 export const EMITTERS: { id: string; label: string; icon: string }[] = [
   { id: "torch", label: "Torch / brazier", icon: "🔥" },

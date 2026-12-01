@@ -22,16 +22,29 @@ import type { Campaign } from "./store";
 export const AREA_FX = ["fire", "frost", "lightning", "acid", "poison", "darkness", "healing"] as const;
 export const FX_MODES = ["burst", "fade", "lasting"] as const;
 // "concentration" is shown as "Hexed" (the id stays, so saved tokens keep it)
-export const TOKEN_FX = ["burning", "poisoned", "frozen", "blessed", "invisible", "paralyzed", "concentration"] as const;
+export const TOKEN_FX = ["burning", "poisoned", "frozen", "blessed", "invisible", "paralyzed", "concentration", "torch"] as const;
 export const EMOTES = ["alert", "warning", "stop", "happy", "laugh", "love", "cool", "sad", "angry", "scared", "surprised", "thinking", "sleepy",
   "hurt", "evil", "sick", "search", "heart", "anger", "zzz", "music", "warning", "stop", "question", "dizzy",
-  "yes", "no", "away", "heartbroken", "poop"] as const;
+  "yes", "no", "away", "heartbroken", "poop",
+  "web", "fly", "unconscious", "stun", "fire", "wet", "death", "star", "break", "ice", "battle", "diamond", "key",
+  "navigate", "shield", "horse", "disable", "pin", "water",
+  "silence", "leader", "blind", "deaf"] as const;
+// A token shows up to 3 emoticons at once (stacked down its right side); a 4th one replaces the oldest
+export const MAX_EMOTES = 3;
+const emoteList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : typeof v === "string" ? [v] : []);
+// a colour circle a player made: "color:#rrggbb"
+export const COLOR_EMOTE = /^color:#[0-9a-f]{6}$/i;
+// ✅ / ❌ are votes: the chat says "[Name] said Yes / No"
+export const VOTES: Record<string, string> = { yes: "Yes", no: "No" };
 // safety tools for roleplay: what the alert says, and who sees it
 export const SAFETY: Record<string, { text: string; toAll: boolean }> = {
   alert: { text: "request attention", toAll: true },
   warning: { text: "request stop the game", toAll: false },
   stop: { text: "request stop the game", toAll: false },
+  away: { text: "is away from the table", toAll: false },
 };
+// a player who turns 📴 Away off (or picks another emoticon) is back: the GM is told
+export const BACK = { text: "is back at the table", toAll: false };
 export const MAX_ALERTS = 30;
 export type Alert = { id: string; kind: string; name: string; text: string; ts: number; toAll: boolean };
 export const EMOTE_GAP_MS = 600; // one emoticon per socket this often at most
@@ -42,7 +55,7 @@ export const FADE_MS = 3000; // a "fade" area is removed this long after it was 
 export type TokenFx = { list: string[]; aura?: { ft: number; color: string } };
 export type Emitter = { id: string; kind: string; x: number; y: number; scale: number; tint?: string }; // tint: "#rrggbb"
 export const TINT_PAID_ONLY = "Colour tints are for paid tiers (Basic, Pro, Master)";
-type MapFx = { tokenFx?: Record<string, TokenFx>; emitters?: Emitter[]; tokenEmotes?: Record<string, string> };
+type MapFx = { tokenFx?: Record<string, TokenFx>; emitters?: Emitter[]; tokenEmotes?: Record<string, string[] | string> }; // string: older saves
 
 const hex = (v: unknown) => (typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : null);
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
@@ -75,6 +88,7 @@ const drawingsOf = (camp: Campaign): DrawingFx[] => (camp.map as unknown as { dr
 type Ctx = {
   camp: Campaign; isGm: boolean; accId: string; save: () => void;
   accName?: string; // shown in safety alerts
+  postAction?: (text: string) => void; // a line in the chat (Away / back)
   paid?: () => boolean; // the campaign's GM is on a paid tier (colour tints)
   // send to the whole campaign, wherever they are; gmOnly: only the GM
   toCamp?: (event: string, payload: unknown, gmOnly?: boolean) => void;
@@ -110,10 +124,10 @@ export function registerFxHandlers(socket: Sock, ctx: Ctx) {
       const t = camp.tokens[id];
       if (t && (isGm || !t.hidden)) tokenFx[id] = f; // players: not for hidden tokens
     }
-    const emotes: Record<string, string> = {};
+    const emotes: Record<string, string[]> = {};
     for (const [id, e] of Object.entries(m.tokenEmotes ?? {})) {
       const t = camp.tokens[id];
-      if (t && (isGm || !t.hidden)) emotes[id] = e;
+      if (t && (isGm || !t.hidden) && emoteList(e).length) emotes[id] = emoteList(e);
     }
     const canTint = !!ctx.paid?.();
     // a GM who left the paid tiers keeps the effects, without their colours
@@ -181,7 +195,9 @@ export function registerFxHandlers(socket: Sock, ctx: Ctx) {
   let lastEmote = 0;
   on("tokenEmote", (p, done) => {
     const t = typeof p.tokenId === "string" ? camp.tokens[p.tokenId] : undefined;
-    const emote = EMOTES.find((e) => e === p.emote);
+    const clear = p.emote === "clear"; // take every emoticon off the token
+    const emote: string | undefined = clear ? "clear"
+      : typeof p.emote === "string" && COLOR_EMOTE.test(p.emote) ? p.emote.toLowerCase() : EMOTES.find((e) => e === p.emote);
     if (!t || !emote) return done({ error: "Pick a token and an emoticon" });
     if (!isGm && (t.ownerId !== ctx.accId || t.hidden)) return done({ error: "Only the GM or the token's player can do that" });
     const now = Date.now();
@@ -190,24 +206,44 @@ export function registerFxHandlers(socket: Sock, ctx: Ctx) {
     const m = fxOf(camp);
     const all = (m.tokenEmotes ??= {});
     for (const id of Object.keys(all)) if (!camp.tokens[id]) delete all[id]; // tokens that left the map
-    const on = all[t.id] !== emote; // the same one again turns it off
-    if (on) all[t.id] = emote;
+    const before = emoteList(all[t.id]);
+    const on = !clear && !before.includes(emote); // one the token shows already: turned off
+    let next: string[];
+    if (clear) next = [];
+    else if (!on) next = before.filter((e) => e !== emote);
+    else {
+      next = [...before.filter((e) => !(VOTES[emote] && VOTES[e])), emote]; // one vote at a time (✅ or ❌)
+      while (next.length > MAX_EMOTES) next.shift(); // a 4th replaces the oldest
+    }
+    if (next.length) all[t.id] = next;
     else delete all[t.id];
     ctx.save();
-    ctx.toMap("tokenEmote", { tokenId: t.id, emote: on ? emote : null }, !!t.hidden);
+    ctx.toMap("tokenEmote", { tokenId: t.id, emotes: next, emote: on ? emote : null }, !!t.hidden);
     const safety = SAFETY[emote];
-    if (on && safety && !isGm) {
-      const list = alertsOf(camp);
-      const a: Alert = {
-        id: randomUUID(), kind: emote, name: String(ctx.accName ?? t.label ?? "A player").slice(0, 40),
-        text: safety.text, ts: now, toAll: safety.toAll,
-      };
+    const name = String(ctx.accName ?? t.label ?? "A player").slice(0, 40);
+    const list = alertsOf(camp);
+    const raise = (kind: string, text: string, toAll: boolean) => {
+      const a: Alert = { id: randomUUID(), kind, name, text, ts: now, toAll };
       list.push(a);
       if (list.length > MAX_ALERTS) list.splice(0, list.length - MAX_ALERTS);
       ctx.save();
       (ctx.toCamp ?? ctx.toMap)("alertAdded", a, !a.toAll);
+    };
+    if (on && safety && !isGm) raise(emote, safety.text, safety.toAll);
+    if (!isGm && on && emote === "away") ctx.postAction?.(`📴 ${name} is away from the table`);
+    if (on && VOTES[emote]) ctx.postAction?.(`${VOTES[emote] === "Yes" ? "✅" : "❌"} ${isGm ? t.label || name : name} said ${VOTES[emote]}`);
+    // back from Away: its open alert goes, the GM is told
+    if (!isGm && before.includes("away") && !next.includes("away")) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].kind === "away" && list[i].name === name) {
+          (ctx.toCamp ?? ctx.toMap)("alertRemoved", list[i].id);
+          list.splice(i, 1);
+        }
+      }
+      raise("back", BACK.text, BACK.toAll);
+      ctx.postAction?.(`👋 ${name} is back at the table`);
     }
-    done({ ok: true, emote: on ? emote : null });
+    done({ ok: true, emote: on ? emote : null, emotes: next });
   });
 
   on("alertsHello", (_p, done) => {

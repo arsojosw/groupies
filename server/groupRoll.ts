@@ -8,7 +8,8 @@
 //
 // Socket events (registered by index.ts through registerGroupRollHandlers):
 //   groupRollSetup ()                        GM: what can be rolled here  -> { engine, people, abilities, skills }
-//   groupRollStart { mode, key?, sides?, dc } GM: starts one (replaces the one open)  -> everyone "groupRoll" state
+//   groupRollStart { mode, key?, sides?, dc, tokenIds? } GM: starts one (replaces the one open) -> everyone "groupRoll"
+//                                            tokenIds: who rolls (the GM may take some out); 2 to 7 characters
 //   groupRollRoll  { id, tokenId }            the token's player or the GM: rolls for that character
 //   groupRollClose ()                         GM: closes it for everyone ("groupRoll" null)
 //   groupRollHello ()                         anyone (on connect): the open group roll, or null
@@ -17,6 +18,7 @@ import type { Campaign, Roll } from "./store";
 import { engineOf, rollFromSheet, rulesetOfCamp, sheetsOf, viewOf, portraitOf, type Actor } from "./sheets";
 
 export const MAX_PEOPLE = 7;
+export const MIN_PEOPLE = 2;
 const DICE = [4, 6, 8, 10, 12, 20, 100];
 type Mode = "check" | "save" | "skill" | "dice" | "initiative";
 export type Person = {
@@ -36,12 +38,16 @@ export const groupRollOf = (camp: Campaign) => open.get(camp.id) ?? null;
 
 // The characters: player tokens on the open map (not hidden), the ones with a sheet first, at most 7
 export function peopleOf(camp: Campaign): Person[] {
+  return candidatesOf(camp).slice(0, MAX_PEOPLE);
+}
+// Every player token on the open map that could roll (the GM picks up to 7 of them)
+export function candidatesOf(camp: Campaign): Person[] {
   const players = new Set(camp.memberIds);
   const sheets = sheetsOf(camp);
   const tokens = Object.values(camp.maps[camp.activeMapId]?.tokens ?? {})
     .filter((t) => t.ownerId && players.has(t.ownerId) && !t.hidden)
     .sort((a, b) => Number(!!(b.sheetId && sheets[b.sheetId])) - Number(!!(a.sheetId && sheets[a.sheetId])));
-  return tokens.slice(0, MAX_PEOPLE).map((t) => {
+  return tokens.map((t) => {
     const sheet = t.sheetId ? sheets[t.sheetId] : undefined;
     const name = (sheet && viewOf(camp, sheet)?.name.trim()) || t.label || "Someone";
     const image = (sheet && portraitOf(camp, sheet)) || t.image || undefined;
@@ -56,7 +62,8 @@ export function setupOf(camp: Campaign) {
   const rolls = dnd ? rs.rolls : [];
   return {
     engine: dnd ? "dnd5e" : "default",
-    people: peopleOf(camp).map((p) => p.name),
+    people: candidatesOf(camp).map((p) => ({ tokenId: p.tokenId, name: p.name })),
+    min: MIN_PEOPLE, max: MAX_PEOPLE,
     abilities: rolls.filter((r) => r.id.startsWith("check_")).map((r) => ({ id: r.id.slice(6), name: r.label.replace(/ check$/, "") })),
     skills: rolls.filter((r) => r.id.startsWith("skill_")).map((r) => ({ id: r.id.slice(6), name: r.label })),
     dice: DICE,
@@ -70,8 +77,13 @@ export function startGroupRoll(camp: Campaign, raw: unknown, initDie = 20): Resu
   const init = p.mode === "initiative";
   const dc = init ? 0 : Math.round(Number(p.dc));
   if (!init && (!Number.isFinite(dc) || dc < 1 || dc > 999)) return { error: "Choose a DC / target number (1-999)" };
-  const people = peopleOf(camp);
-  if (!people.length) return { error: "No player tokens on this map" };
+  let people: Person[];
+  if (Array.isArray(p.tokenIds)) {
+    const want = new Set(p.tokenIds.filter((x): x is string => typeof x === "string"));
+    people = candidatesOf(camp).filter((x) => want.has(x.tokenId));
+  } else people = peopleOf(camp);
+  if (people.length < MIN_PEOPLE) return { error: `A group roll needs at least ${MIN_PEOPLE} player characters on this map` };
+  if (people.length > MAX_PEOPLE) return { error: `At most ${MAX_PEOPLE} characters in one group roll` };
   let mode: Mode, key: string | undefined, sides = 20, title: string;
   if (init) {
     mode = "initiative";

@@ -16,10 +16,10 @@ export default function ChangePassword({ onClose }: { onClose: () => void }) {
     if (next !== again) return setMsg("The new passwords do not match");
     setBusy(true);
     setMsg("");
-    socket.emit("changePassword", { current, next }, (res: { ok?: boolean; error?: string; session?: string }) => {
+    socket.emit("changePassword", { current, next }, (res: { ok?: boolean; error?: string; session?: string; base?: string }) => {
       setBusy(false);
       if (res.ok && res.session) {
-        updateSession(res.session);
+        updateSession(res.session, res.base);
         setDone(true);
       } else {
         setMsg(res.error ?? "Could not change the password");
@@ -54,4 +54,4 @@ export default function ChangePassword({ onClose }: { onClose: () => void }) {
       </div>
     </div>
   );
-}
+}
