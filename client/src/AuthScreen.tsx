@@ -65,7 +65,7 @@ const EYE = "M12 5C6.5 5 2.7 9.3 1.5 12c1.2 2.7 5 7 10.5 7s9.3-4.3 10.5-7C21.3 9
 const EYE_OFF = "M2 4.3 3.3 3 21 20.7 19.7 22l-3.1-3.1c-1.4.7-3 1.1-4.6 1.1C6.5 20 2.7 15.7 1.5 13c.7-1.6 2-3.6 4-5.2L2 4.3zM12 6c5.5 0 9.3 4.3 10.5 7-.5 1.2-1.4 2.6-2.7 3.9l-3.2-3.2A4 4 0 0 0 11.3 9L8.9 6.6C9.9 6.2 10.9 6 12 6z";
 const DIE_ICON = "M12 2l8.66 5v10L12 22l-8.66-5V7zM8 8.5a1.3 1.3 0 1 0 0 .01zM16 8.5a1.3 1.3 0 1 0 0 .01zM12 12a1.3 1.3 0 1 0 0 .01zM8 15.5a1.3 1.3 0 1 0 0 .01zM16 15.5a1.3 1.3 0 1 0 0 .01z";
 
-function Card({ title, sub, children }: { title: string; sub: string; children: ReactNode }) {
+export function Card({ title, sub, children }: { title: string; sub: string; children: ReactNode }) {
   return (
     <div className="gr-auth">
       <style>{CSS}</style>

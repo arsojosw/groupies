@@ -1,3 +1,4 @@
+
 import { registerSheetHandlers, tokenHpToSheet, notifySheet } from "./sheetHandlers";
 import { registerCastHandlers } from "./castSpell";
 import { registerGroupRollHandlers } from "./groupRoll";
@@ -13,7 +14,9 @@ import { pullFromSheet, createSheetForToken } from "./sheetTokens";
 import express from "express";
 import { createServer } from "http";
 import { promises as fsp } from "fs";
-import path from "path";
+import path from 'path';
+import { fileURLToPath } from 'url';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import { randomBytes, randomUUID } from "crypto";
 import { Server } from "socket.io";
 import type { Socket } from "socket.io";
@@ -1855,8 +1858,13 @@ loadDb().then(async () => {
       if (checkExpiry(gm)) void lockCampaign(gm);
     }
   }, 60_000);
+  const clientDist = path.join(__dirname, '../client/dist');
+    app.use(express.static(clientDist));
+    app.get('/{*splat}', (req, res) => {
+      res.sendFile(path.join(clientDist, 'index.html'));
+    });
   httpServer.listen(3001, () => {
     console.log("Server on http://localhost:3001");
     console.log("Open http://localhost:5173/ to sign in");
   });
-});
+});

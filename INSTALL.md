@@ -1,7 +1,9 @@
-# Batch 75: no token action buttons on D&D 5e tables
+# Batch 76: "not active" screen in the Groupies style
 
-Run:
-    cd D:\vtt
-    node apply_batch75.cjs client\src\Game.tsx
+Install batch 72 first.
 
-No server change. Restart the client.
+Copy (replace):
+client\src\AuthScreen.tsx   -> D:\vtt\client\src\AuthScreen.tsx
+client\src\LockedScreen.tsx -> D:\vtt\client\src\LockedScreen.tsx
+
+No server change, no script. Restart the client.
