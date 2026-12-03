@@ -19,7 +19,8 @@
 import { randomUUID } from "node:crypto";
 import type { Campaign } from "./store";
 
-export const AREA_FX = ["fire", "frost", "lightning", "acid", "poison", "darkness", "healing"] as const;
+// D&D damage types (frost = Cold, poison = Poison: the ids stay, so saved shapes keep them) + Darkness, Healing light
+export const AREA_FX = ["fire", "frost", "lightning", "acid", "poison", "darkness", "healing", "thunder", "force", "necrotic", "psychic", "radiant"] as const;
 export const FX_MODES = ["burst", "fade", "lasting"] as const;
 // "concentration" is shown as "Hexed" (the id stays, so saved tokens keep it)
 export const TOKEN_FX = ["burning", "poisoned", "frozen", "blessed", "invisible", "paralyzed", "concentration", "torch"] as const;
@@ -28,7 +29,8 @@ export const EMOTES = ["alert", "warning", "stop", "happy", "laugh", "love", "co
   "yes", "no", "away", "heartbroken", "poop",
   "web", "fly", "unconscious", "stun", "fire", "wet", "death", "star", "break", "ice", "battle", "diamond", "key",
   "navigate", "shield", "horse", "disable", "pin", "water",
-  "silence", "leader", "blind", "deaf"] as const;
+  "silence", "leader", "blind", "deaf",
+  "slow", "lucky", "stone", "track", "meat", "talk"] as const; // angry: no longer offered, kept so a token can still turn it off
 // A token shows up to 3 emoticons at once (stacked down its right side); a 4th one replaces the oldest
 export const MAX_EMOTES = 3;
 const emoteList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : typeof v === "string" ? [v] : []);

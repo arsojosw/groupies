@@ -94,6 +94,7 @@ export function FxLayer({ api, drawings, tokens, reduce, ftPerSquare, getView }:
     if (!g) return;
     let parts: Particle[] = [];
     let bolts: Bolt[] = [];
+    let waves: { x: number; y: number; max: number; born: number; color: string; ms: number }[] = []; // thunder, force, psychic
     const acc = new Map<string, number>();
     let last = performance.now();
     let raf = 0;
@@ -188,7 +189,7 @@ export function FxLayer({ api, drawings, tokens, reduce, ftPerSquare, getView }:
       const v = gv();
       if (!v.w || !v.h || !v.z) return;
       const list = sources(now);
-      if (!list.length && !parts.length && !bolts.length) {
+      if (!list.length && !parts.length && !bolts.length && !waves.length) {
         if (!wasEmpty) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); wasEmpty = true; }
         return;
       }
@@ -230,6 +231,14 @@ export function FxLayer({ api, drawings, tokens, reduce, ftPerSquare, getView }:
             const a = Math.random() * Math.PI * 2, b = a + rnd(1.6, 3.2), r = s.r * 1.05;
             bolts.push({ pts: boltBetween([s.cx + Math.cos(a) * r, s.cy + Math.sin(a) * r], [s.cx + Math.cos(b) * r, s.cy + Math.sin(b) * r]), born: now });
           }
+        }
+      }
+      // shock waves in areas
+      for (const s of list) {
+        if (s.kind === "area" && s.p.waves && Math.random() < s.p.waves * dt * (red ? 0.4 : 1) && waves.length < 40) {
+          const [x, y] = pointIn(s);
+          const span = Math.min(s.box[2] - s.box[0], s.box[3] - s.box[1]);
+          waves.push({ x, y, max: Math.max(30, span * rnd(0.25, 0.5)), born: now, color: s.p.waveColor ?? "#ffffff", ms: s.p === PRESETS.thunder ? 550 : 1100 });
         }
       }
       for (const kk of [...acc.keys()]) if (!keys.has(kk)) acc.delete(kk);
@@ -341,6 +350,18 @@ export function FxLayer({ api, drawings, tokens, reduce, ftPerSquare, getView }:
         }
       }
       bolts = liveBolts;
+      // shock waves: rings that grow and fade
+      waves = waves.filter((wv) => now - wv.born < wv.ms);
+      for (const wv of waves) {
+        const t = (now - wv.born) / wv.ms;
+        g.globalCompositeOperation = "lighter";
+        g.globalAlpha = 0.75 * (1 - t);
+        g.strokeStyle = wv.color;
+        g.lineWidth = 2 + 4 * (1 - t);
+        g.beginPath();
+        g.arc(wv.x, wv.y, Math.max(1, wv.max * (0.15 + 0.85 * t)), 0, Math.PI * 2);
+        g.stroke();
+      }
       g.globalAlpha = 1;
       g.globalCompositeOperation = "source-over";
       a.pruneBursts(now);

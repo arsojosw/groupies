@@ -21,7 +21,7 @@ export function WeatherButton({ api, isGm, floating }: { api: WeatherApi; isGm: 
   const choose = async (kind: WeatherKind, level: 1 | 2 | 3) => setErr((await api.set(kind, level)).error ?? "");
   const pill = (active: boolean): CSSProperties => ({
     padding: "3px 9px", fontSize: 13, cursor: "pointer", borderRadius: 14,
-    border: active ? "2px solid #f1c40f" : "1px solid #bbb", background: active ? "#fff6cc" : "#fff",
+    border: active ? "2px solid #f1c40f" : "1px solid var(--vtt-border, #bbb)", background: active ? "#f1c40f33" : "transparent", color: "inherit",
   });
   return (
     <div style={{ position: "relative" }}>
@@ -39,7 +39,7 @@ export function WeatherButton({ api, isGm, floating }: { api: WeatherApi; isGm: 
         <div
           style={{
             ...floating, position: "absolute", left: 52, top: 0, padding: "10px 12px", width: 230, fontSize: 13,
-            background: "#fff", zIndex: 5,
+            zIndex: 5 /* batch 46: theme colours */,
           }}
         >
           <div style={{ fontWeight: 600, marginBottom: 6 }}>Weather{isGm ? " of this map" : `: ${KIND_LABEL[state.kind]}`}</div>

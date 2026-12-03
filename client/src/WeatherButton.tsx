@@ -6,8 +6,11 @@ import type { WeatherApi, WeatherKind } from "./useWeather";
 
 const KIND_LABEL: Record<WeatherKind, string> = {
   none: "None", rain: "Rain", snow: "Snow", embers: "Embers", storm: "Storm", fog: "Fog", mist: "Mist",
+  autumn: "Autumn leaves", sakura: "Sakura", sunlight_tr: "Harsh sunlight", sunlight_tc: "Harsh sunlight", sunlight_tl: "Harsh sunlight",
 };
-const KINDS = Object.keys(KIND_LABEL) as WeatherKind[];
+// one "Harsh sunlight" button (top right); once it is on, three small buttons choose where the light comes from
+const KINDS = (Object.keys(KIND_LABEL) as WeatherKind[]).filter((k) => k !== "sunlight_tc" && k !== "sunlight_tl");
+const SUN_FROM: [WeatherKind, string, string][] = [["sunlight_tl", "↖", "From the top left corner"], ["sunlight_tc", "↑", "From the top centre"], ["sunlight_tr", "↗", "From the top right corner"]];
 const LEVELS: [1 | 2 | 3, string][] = [[1, "Light"], [2, "Medium"], [3, "Heavy"]];
 
 // The round button in the tool column. The GM chooses the weather of the open map; everybody can reduce the effects.
@@ -47,7 +50,16 @@ export function WeatherButton({ api, isGm, floating }: { api: WeatherApi; isGm: 
             <>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                 {KINDS.map((k) => (
+                  k === "sunlight_tr" ? (
+                  <span key={k} style={{ display: "contents" }}>
+                    <button style={pill(state.kind.startsWith("sunlight"))} onClick={() => choose(state.kind.startsWith("sunlight") ? state.kind : "sunlight_tr", state.level)}>{KIND_LABEL[k]}</button>
+                    {state.kind.startsWith("sunlight") && SUN_FROM.map(([sk, label, title]) => (
+                      <button key={sk} title={title} aria-label={title} style={{ ...pill(state.kind === sk), padding: "3px 8px" }} onClick={() => choose(sk, state.level)}>{label}</button>
+                    ))}
+                  </span>
+                ) : (
                   <button key={k} style={pill(state.kind === k)} onClick={() => choose(k, state.level)}>{KIND_LABEL[k]}</button>
+                )
                 ))}
               </div>
               {state.kind !== "none" && (
@@ -62,7 +74,7 @@ export function WeatherButton({ api, isGm, floating }: { api: WeatherApi; isGm: 
           )}
           {isGm && state.kind !== "none" && (
             <TintPicker
-              value={state.tint} allowed={api.canTint} fallback={state.kind === "embers" ? "#ff8c28" : state.kind === "rain" || state.kind === "storm" ? "#bed2ff" : "#ffffff"}
+              value={state.tint} allowed={api.canTint} fallback={state.kind === "autumn" ? "#d6621f" : state.kind === "sakura" ? "#ffb7c5" : state.kind.startsWith("sunlight") ? "#ffecaa" : state.kind === "embers" ? "#ff8c28" : state.kind === "rain" || state.kind === "storm" ? "#bed2ff" : "#ffffff"}
               onChange={async (tint) => setErr((await api.set(state.kind, state.level, tint)).error ?? "")}
             />
           )}

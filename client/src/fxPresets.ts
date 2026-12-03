@@ -17,17 +17,26 @@ export type Preset = {
   wander?: number; // random steering per second
   bolts?: number; // lightning: bolts per second
   underlay?: string; // a colour laid over the whole area (darkness)
+  waves?: number; // shock waves per second in an area (thunder, force, psychic): rings that grow and fade
+  waveColor?: string;
   maxPerSource?: number;
 };
 
-export const AREA_FX: { id: string; label: string; icon: string }[] = [
-  { id: "fire", label: "Fire", icon: "🔥" },
-  { id: "frost", label: "Frost", icon: "❄️" },
-  { id: "lightning", label: "Lightning", icon: "⚡" },
-  { id: "acid", label: "Acid", icon: "🧪" },
-  { id: "poison", label: "Poison cloud", icon: "☠️" },
-  { id: "darkness", label: "Darkness", icon: "🌑" },
-  { id: "healing", label: "Healing light", icon: "✨" },
+// Shape effects, grouped by D&D damage type. Ids of the older ones stay (frost = Cold, poison = Poison), so saved shapes keep them.
+export const FX_GROUPS = ["Elemental damage", "Magical damage", "Other"] as const;
+export const AREA_FX: { id: string; label: string; icon: string; group: (typeof FX_GROUPS)[number] }[] = [
+  { id: "acid", label: "Acid", icon: "🧪", group: "Elemental damage" },
+  { id: "frost", label: "Cold", icon: "❄️", group: "Elemental damage" },
+  { id: "fire", label: "Fire", icon: "🔥", group: "Elemental damage" },
+  { id: "lightning", label: "Lightning", icon: "⚡", group: "Elemental damage" },
+  { id: "poison", label: "Poison", icon: "☠️", group: "Elemental damage" },
+  { id: "thunder", label: "Thunder", icon: "🔊", group: "Elemental damage" },
+  { id: "force", label: "Force", icon: "🔷", group: "Magical damage" },
+  { id: "necrotic", label: "Necrotic", icon: "💀", group: "Magical damage" },
+  { id: "psychic", label: "Psychic", icon: "🧠", group: "Magical damage" },
+  { id: "radiant", label: "Radiant", icon: "☀️", group: "Magical damage" },
+  { id: "darkness", label: "Darkness", icon: "🌑", group: "Other" },
+  { id: "healing", label: "Healing light", icon: "✨", group: "Other" },
 ];
 export const FX_MODES: { id: string; label: string; hint: string }[] = [
   { id: "burst", label: "Burst", hint: "Plays for about 2 seconds; the shape stays" },
@@ -63,6 +72,11 @@ export const PRESETS: Record<string, Preset> = {
   acid: { colors: ["#c7ff4a", "#8be22b", "#4caf1f"], rate: 5, life: [600, 1300], size: [3, 7], speed: [5, 25], dir: UP, spread: 1.2, gravity: 30, drag: 0.4, grow: 1.3, alpha: 0.8 },
   poison: { colors: ["#7fbf3f", "#9b59b6", "#5d8a2e"], rate: 2.2, life: [1600, 2800], size: [14, 26], speed: [3, 12], drag: 0.3, wander: 10, grow: 1.6, alpha: 0.35 },
   darkness: { colors: ["#000000", "#1b1030", "#101010"], rate: 2, life: [1500, 2600], size: [16, 28], speed: [2, 10], wander: 8, grow: 1.4, alpha: 0.5, underlay: "rgba(0,0,0,0.55)" },
+  thunder: { colors: ["#ffffff", "#c9d6ff", "#9aa8ff"], rate: 4, life: [250, 600], size: [1.5, 3.5], speed: [60, 150], drag: 0.85, blend: "lighter", alpha: 0.9, waves: 3, waveColor: "#d6deff" },
+  force: { colors: ["#e6f0ff", "#9fb8ff", "#7f7bff"], rate: 4, life: [700, 1400], size: [2, 4], speed: [5, 20], wander: 15, blend: "lighter", alpha: 0.85, waves: 1.2, waveColor: "#8fa6ff", underlay: "rgba(120,140,255,0.13)" },
+  necrotic: { colors: ["#3b5d2e", "#1c2b14", "#6b2f6b", "#0d0d0d"], rate: 3, life: [1200, 2400], size: [8, 18], speed: [3, 12], dir: UP, spread: 0.6, gravity: -8, grow: 1.5, wander: 6, alpha: 0.55, underlay: "rgba(25,35,15,0.35)" },
+  psychic: { colors: ["#ff7ad9", "#c77dff", "#ffd1f3"], rate: 5, life: [900, 1700], size: [2, 5], speed: [10, 30], wander: 30, blend: "lighter", alpha: 0.9, waves: 1.5, waveColor: "#e08bff" },
+  radiant: { colors: ["#fffbe0", "#ffe27a", "#ffffff", "#ffd34d"], rate: 6, life: [700, 1400], size: [2, 5], speed: [15, 40], dir: UP, spread: 0.4, gravity: -20, drag: 0.3, blend: "lighter", alpha: 1, underlay: "rgba(255,236,150,0.2)" },
   healing: { colors: ["#fff6b0", "#b9ff9c", "#ffffff", "#7dffb2"], rate: 5, life: [900, 1700], size: [2, 5], speed: [10, 30], dir: UP, spread: 0.5, gravity: -15, drag: 0.4, blend: "lighter", alpha: 0.95 },
   // ---------- token effects (rate per second for one 1x1 token) ----------
   burning: { colors: ["#ffdd55", "#ff9a1f", "#ff5a1a"], rate: 26, life: [400, 900], size: [3, 7], speed: [10, 30], dir: UP, spread: 0.6, gravity: -50, drag: 0.5, grow: 0.3, blend: "lighter", alpha: 0.9 },

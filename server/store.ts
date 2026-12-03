@@ -32,7 +32,7 @@ export type Token = {
 // One entry of the Library Contents. `list` is the sheet list it fits (traits, items...); values are one row of that list.
   export type ContentEntry = {
     id: string; engine: string; list: string; name: string;
-    values: Record<string, string | number | boolean>; createdAt: number; updatedAt: number;
+    values: Record<string, string | number | boolean>; createdAt: number; updatedAt: number; hidden?: boolean; // batch 83: the GM hid it from players
   };
 export type Roll = {
     formula: string; rolls: number[]; sides: number; total: number; keep?: boolean[];

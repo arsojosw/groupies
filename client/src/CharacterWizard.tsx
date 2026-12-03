@@ -8,11 +8,13 @@ import { equipmentOf, loadItems, type ItemData } from "./items5e";
 import {
   NOT_ALLOWED, describe, loadReference, planBackground, planClass, planRace, resolve, subclassesOf, subracesOf, type RefData,
 } from "./reference5e";
+import { levelText, loadSpells, maxSpellLevel, schoolOf, spellCounts, spellRow, spellsOfClass, type SpellData } from "./spells5e";
 
 // D&D 5e: make a character step by step (Setup tab, "Create a character step by step"):
 //   1 Name  2 Ability scores (standard array, point buy or 4d6)  3 Race / species  4 Background (+ its ability
-//   increases, starting equipment or gold)  5 Class + subclass + level (+ starting equipment or gold)  6 Review, Apply.
-// Everything goes to the sheet in one go, through the same plans as the Library (reference5e.ts). Spells: later.
+//   increases, starting equipment or gold)  5 Class + subclass + level (+ starting equipment or gold)
+//   6 Spells (the class's cantrips and spells, as many as it gets at that level; spells5e.ts)  7 Review, Apply.
+// Everything goes to the sheet in one go, through the same plans as the Library (reference5e.ts).
 type Any = Record<string, any>;
 const ABIL = ["str", "dex", "con", "int", "wis", "cha"] as const;
 type Ab = (typeof ABIL)[number];
@@ -20,7 +22,8 @@ const ABIL_NAME: Record<Ab, string> = { str: "Strength", dex: "Dexterity", con: 
 const STANDARD = [15, 14, 13, 12, 10, 8];
 const COST: Record<number, number> = { 8: 0, 9: 1, 10: 2, 11: 3, 12: 4, 13: 5, 14: 7, 15: 9 };
 const POINTS = 27;
-const STEPS = ["Name", "Ability scores", "Race", "Background", "Class", "Review"];
+const STEPS = ["Name", "Ability scores", "Race", "Background", "Class", "Spells", "Review"];
+const REVIEW = STEPS.length - 1;
 const mod = (n: number) => Math.floor((n - 10) / 2);
 const sgn = (n: number) => (n >= 0 ? `+${n}` : String(n));
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
@@ -174,6 +177,11 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
   const [level, setLevel] = useState(1);
   const [clsEq, setClsEq] = useState<Record<number, string>>({});
   // 6
+  const [sd, setSd] = useState<SpellData | null>(null);
+  const [cantripPicks, setCantripPicks] = useState<string[]>([]); // spell keys (name|source)
+  const [spellPicks, setSpellPicks] = useState<string[]>([]);
+  const [spQ, setSpQ] = useState("");
+  // 7
   const [fresh, setFresh] = useState(() => !!String(v0.className ?? "").trim()); // start over: clear what an older setup left
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState("");
@@ -182,6 +190,7 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
   useEffect(() => {
     loadReference().then(setData).catch(() => setLoadErr("The 5e.tools data could not be loaded (client/public/data)."));
     loadItems().then(setItems).catch(() => setItems(null));
+    loadSpells().then(setSd).catch(() => setSd({ spells: [], classesOf: () => [] }));
   }, []);
 
   // ---- ability scores of the chosen method
@@ -224,6 +233,21 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
   useEffect(() => setRaceBonus({ opt: 0, picks: [] }), [race, subrace]);
   useEffect(() => { setBgBonus({ opt: 0, picks: [] }); setBgEq({}); }, [bg]);
   useEffect(() => { setSub(""); setClsEq({}); }, [cls]);
+  useEffect(() => { setCantripPicks([]); setSpellPicks([]); }, [cls, level, srdOnly]);
+
+  // ---- spells of the chosen class, up to the spell level it can cast at this level
+  const maxLv = clsE ? maxSpellLevel(clsE, level) : 0;
+  const counts = clsE ? spellCounts(clsE, level, { ...(scores ?? {}) }) : { cantrips: 0, spells: null as number | null, how: "" };
+  const classSpells = useMemo(() => {
+    if (!sd || !clsE) return [] as Any[];
+    const seen = new Set<string>();
+    return spellsOfClass(sd, { name: clsE.name, source: clsE.source })
+      .filter((x) => (!srdOnly || isSrd(x)) && (Number(x.level) === 0 ? counts.cantrips > 0 : Number(x.level) <= maxLv))
+      .filter((x) => { const k = String(x.name).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }) // one per name
+      .sort((a, b) => Number(a.level) - Number(b.level) || String(a.name).localeCompare(String(b.name)));
+  }, [sd, clsE, srdOnly, maxLv, counts.cantrips]); // eslint-disable-line react-hooks/exhaustive-deps
+  const caster = classSpells.length > 0 && (counts.cantrips > 0 || maxLv > 0);
+  const pickedSpells = classSpells.filter((x) => (Number(x.level) === 0 ? cantripPicks : spellPicks).includes(keyOf(x)));
 
   // ---- everything, as changes for the sheet (each plan sees what the ones before it set)
   const build = useMemo(() => {
@@ -243,7 +267,7 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
     const set0: [string, Val][] = [["name", name.trim().slice(0, 60)]];
     for (const a of ABIL) set0.push([a, scores[a]], [`${a}_bonus`, 0]);
     if (fresh) {
-      for (const list of ["traits", "features", "items"]) {
+      for (const list of ["traits", "features", "items", "spells"]) {
         for (const r of (v[list] as { id?: string }[] | undefined) ?? []) if (r.id) changes.push({ list, row: r.id, remove: true });
         v[list] = [];
       }
@@ -273,9 +297,15 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
     }
     take("Background", planBackground(data, bg as Any, v, { data: items, choice: bgEq, on: true }));
     take("Class", planClass(data, cls as Any, subE, 1, v, { data: items, choice: clsEq, on: true }, level, { fd: null, chosen: {}, srdOnly }));
+    if (pickedSpells.length) {
+      const have = new Set(((v.spells as { name?: string }[] | undefined) ?? []).map((r) => String(r.name ?? "").toLowerCase()));
+      const rows = pickedSpells.filter((x) => !have.has(String(x.name).toLowerCase())).map((x) => spellRow(x, true));
+      const names = (lv0: boolean) => pickedSpells.filter((x) => (Number(x.level) === 0) === lv0).map((x) => x.name).join(", ") || "none";
+      take("Spells", { kind: "statgen", title: "", warnings: [], set: [], lists: { spells: rows }, lines: [["Cantrips", names(true)], ["Spells", names(false)]] });
+    }
     const finalScores = ABIL.map((a) => `${a.toUpperCase()} ${num(v[a]) + num(v[`${a}_bonus`])} (${sgn(mod(num(v[a]) + num(v[`${a}_bonus`])))})`).join(", ");
     return { changes, sections, warnings: [...new Set(warnings)], finalScores };
-  }, [data, items, scores, name, race, raceE, subraceE, raceOpts, raceBonus, bg, bgE, bgOpts, bgBonus, bgEq, cls, clsE, subE, level, clsEq, fresh, srdOnly]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, items, scores, name, race, raceE, subraceE, raceOpts, raceBonus, bg, bgE, bgOpts, bgBonus, bgEq, cls, clsE, subE, level, clsEq, fresh, srdOnly, cantripPicks, spellPicks, classSpells]); // eslint-disable-line react-hooks/exhaustive-deps
   const blocked = !!build?.warnings.some((w) => w.startsWith(NOT_ALLOWED));
 
   const apply = async () => {
@@ -294,6 +324,7 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
     !!race && bonusDone(raceOpts, raceBonus),
     !!bg && bonusDone(bgOpts, bgBonus),
     !!cls,
+    true, // spells: optional
     !!build,
   ];
   const srdBox = (
@@ -301,7 +332,7 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
       <input type="checkbox" checked={srdOnly} onChange={(e) => setSrdOnly(e.target.checked)} /> SRD only
     </label>
   );
-  const Head = ({ children }: { children: ReactNode }) => <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}><b style={{ flex: 1 }}>{children}</b>{step >= 2 && step <= 4 && srdBox}</div>;
+  const Head = ({ children }: { children: ReactNode }) => <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}><b style={{ flex: 1 }}>{children}</b>{step >= 2 && step <= 5 && srdBox}</div>;
 
   let body: ReactNode = null;
   if (loadErr) body = <div style={{ color: "#c0392b" }}>{loadErr}</div>;
@@ -425,6 +456,57 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
       </>
     );
   } else if (step === 5) {
+    const t = spQ.trim().toLowerCase();
+    const section = (lv0: boolean) => {
+      const picks = lv0 ? cantripPicks : spellPicks;
+      const setPicks = lv0 ? setCantripPicks : setSpellPicks;
+      const max = lv0 ? counts.cantrips : counts.spells;
+      const list = classSpells.filter((x) => (Number(x.level) === 0) === lv0 && (!t || String(x.name).toLowerCase().includes(t) || schoolOf(x).toLowerCase().includes(t)));
+      if (lv0 && !counts.cantrips) return null;
+      if (!lv0 && maxLv < 1) return <div style={{ ...gray, marginTop: 8 }}>No leveled spells yet at level {level}.</div>;
+      return (
+        <div style={{ marginTop: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 13 }}>
+            {lv0 ? "Cantrips" : `Spells (up to ${levelText(maxLv).toLowerCase()})`}:{" "}
+            <span style={{ color: max !== null && picks.length > max ? "#c0392b" : "inherit" }}>{picks.length}{max !== null ? ` / ${max}` : ""}</span>
+            {!lv0 && counts.how && <span style={{ ...gray, fontWeight: 400 }}> {counts.how}</span>}
+          </div>
+          <div style={{ maxHeight: 170, overflowY: "auto", border: "1px solid var(--vtt-border, #ddd)", borderRadius: 8, marginTop: 4 }}>
+            {list.map((x) => {
+              const k = keyOf(x);
+              const on = picks.includes(k);
+              const full = !on && max !== null && picks.length >= max;
+              return (
+                <label key={k} title={describe(x)} style={{ display: "flex", gap: 6, alignItems: "center", padding: "3px 8px", fontSize: 13, opacity: full ? 0.45 : 1, borderBottom: "1px solid var(--vtt-border, #eee)" }}>
+                  <input type="checkbox" checked={on} disabled={full} onChange={() => setPicks((p) => (on ? p.filter((y) => y !== k) : [...p, k]))} />
+                  <span style={{ flex: 1 }}>{x.name}</span>
+                  <span style={gray}>{lv0 ? schoolOf(x) : `${x.level} · ${schoolOf(x)}`}{isSrd(x) ? "" : " · not SRD"}</span>
+                </label>
+              );
+            })}
+            {!list.length && <div style={{ ...gray, padding: 8 }}>Nothing found{srdOnly ? " in the SRD (untick \"SRD only\")" : ""}.</div>}
+          </div>
+        </div>
+      );
+    };
+    body = (
+      <>
+        <Head>Spells</Head>
+        {!sd ? <div>Loading spells...</div> : !sd.spells.length ? (
+          <div style={gray}>No spell data found (client/public/data/spells). You can add spells later from the Spells tab.</div>
+        ) : !caster ? (
+          <div style={{ fontSize: 13 }}>{clsE?.name} has no spells at level {level}. Press Next. (Subclasses that cast spells can add them later from the Library.)</div>
+        ) : (
+          <>
+            <input placeholder="Search spells..." value={spQ} onChange={(e) => setSpQ(e.target.value)} style={{ width: "100%", boxSizing: "border-box", padding: "5px 8px", font: "inherit" }} />
+            {section(true)}
+            {section(false)}
+            <div style={{ ...gray, marginTop: 6 }}>Optional: you can also add spells later from the Spells tab or the Library. Hover a spell to read it.</div>
+          </>
+        )}
+      </>
+    );
+  } else if (step === REVIEW) {
     body = !build ? <div>Something is missing: go back and finish the steps.</div> : done ? (
       <div style={{ fontSize: 15 }}>✅ {done}</div>
     ) : (
@@ -444,9 +526,9 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
         )}
         <label style={{ fontSize: 13, display: "flex", gap: 6, alignItems: "center" }}>
           <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} />
-          Start over: clear the class, race, background, traits, features, inventory, coins and proficiencies the sheet has now
+          Start over: clear the class, race, background, traits, features, inventory, spells, coins and proficiencies the sheet has now
         </label>
-        <div style={{ ...gray, marginTop: 4 }}>Spells are not added yet: add them from the Spells tab.</div>
+        <div style={{ ...gray, marginTop: 4 }}>The spells chosen in step 6 are added as prepared.</div>
       </>
     );
   }
@@ -475,8 +557,8 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
                   border: i === step ? "2px solid #f1c40f" : "1px solid var(--vtt-border, #ccc)", background: i === step ? "#f1c40f33" : "transparent", color: "inherit", opacity: reach ? 1 : 0.5,
                 }}
               >
-                <span style={{ width: 18, height: 18, borderRadius: "50%", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, background: ok[i] && i < 5 ? "#27ae60" : "#999", color: "#fff" }}>
-                  {ok[i] && i < 5 ? "✓" : i + 1}
+                <span style={{ width: 18, height: 18, borderRadius: "50%", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, background: ok[i] && i < REVIEW ? "#27ae60" : "#999", color: "#fff" }}>
+                  {ok[i] && i < REVIEW ? "✓" : i + 1}
                 </span>
                 {s}
               </button>
@@ -491,7 +573,7 @@ export function CharacterWizard({ api, sheet, onClose }: { api: SheetsApi; sheet
           ) : (
             <>
               <button disabled={step === 0} onClick={() => setStep((s) => s - 1)}>Back</button>
-              {step < 5 ? (
+              {step < REVIEW ? (
                 <button disabled={!ok[step]} onClick={() => setStep((s) => s + 1)} style={{ fontWeight: 700 }}>Next</button>
               ) : (
                 <button disabled={!build || blocked || busy} onClick={apply} style={{ fontWeight: 700 }}>{busy ? "Applying..." : "Apply to the sheet"}</button>

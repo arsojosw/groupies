@@ -2,6 +2,7 @@
 import { registerSheetHandlers, tokenHpToSheet, notifySheet } from "./sheetHandlers";
 import { registerCastHandlers } from "./castSpell";
 import { registerGroupRollHandlers } from "./groupRoll";
+import { registerProfileCardHandlers } from "./profileCard"; // batch 85
 import { registerWeatherHandlers } from "./weatherHandlers";
 import { registerScaleHandlers } from "./scaleHandlers";
 import { registerFxHandlers, drawingFxOf, FADE_MS } from "./fxHandlers";
@@ -1796,8 +1797,14 @@ io.on("connection", (socket) => {
       },
     },
   });
+  registerProfileCardHandlers(socket, { // batch 85: the 🪪 profile card of a sheet
+    camp: baseOf(camp), acc, isGm,
+    toAll: (ev, payload) => io.to(everyone(baseOf(camp))).emit(ev, payload),
+    postAction: (text) => postMsg(camp, acc, { to: null, kind: "action", text }),
+  });
   registerCastHandlers(socket, {
     camp: baseOf(camp), acc, isGm, save, changed: (id) => notifySheet(baseOf(camp), id),
+    tokenUpdated: (t) => { syncLibrary(camp, t); emitTokenAnywhere(camp, "tokenUpdated", t); }, // batch 78: rests update tokens
     postAction: (text) => postMsg(camp, acc, { to: null, kind: "action", text }),
     whisperGm: (text) => postMsg(camp, acc, { to: [baseOf(camp).gmId], kind: "action", text }),
   });

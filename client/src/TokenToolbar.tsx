@@ -267,6 +267,7 @@ export function TokenToolbar(props: {
           )}
         </div>
 
+        {/* Batch 83: 12 per row, so the list fills the box (4 full rows: feelings, conditions, nature & things, talk & gear). */}
         {/* The emoticon list sits at the top left of the screen (next to the menu button), not on the token,
             so it has room to grow. A portal, so the map's zoom does not move it; events still reach this toolbar. */}
         {emoOpen && props.emote && createPortal(
@@ -299,7 +300,7 @@ export function TokenToolbar(props: {
                 <div style={{ fontSize: 11, color: "var(--vtt-subtext, #777)", margin: "0 2px 3px" }}>
                   {gi === 0 ? (isGm ? "Safety tools and vote (players' ones alert you)" : "Safety tools and vote") : "Emoticons"}
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(8, min(36px, calc((100vw - 120px) / 8)))", gap: 4 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(12, min(36px, calc((100vw - 100px) / 12)))", gap: 4 }}>
                   {group.map((e) => {
                     const on = active.includes(e.id);
                     return (
@@ -322,7 +323,7 @@ export function TokenToolbar(props: {
             {/* the player's own colour circles (kept in this browser): pick a colour, Add, then click a circle */}
             <div>
               <div style={{ fontSize: 11, color: "var(--vtt-subtext, #777)", margin: "0 2px 3px" }}>Colour circles</div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(8, min(36px, calc((100vw - 120px) / 8)))", gap: 4 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(12, min(36px, calc((100vw - 100px) / 12)))", gap: 4 }}>
                 {colors.map((c) => {
                   const id = `color:${c}`;
                   const on = active.includes(id);

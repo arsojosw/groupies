@@ -16,6 +16,8 @@ import type { Campaign, Sheet } from "./store";
 import { rulesetFor } from "./rulesets";
 import { boundValue, computeDerived, sanitizeValues } from "./engine/sheet";
 import { canView, changeSheet, sheetsOf, type Actor, type Result } from "./sheets";
+import { syncTokens } from "./sheetTokens";
+import type { Token } from "./store";
 
 type Any = Record<string, any>;
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
@@ -155,6 +157,7 @@ export function registerCastHandlers(socket: Sock, ctx: {
   camp: Campaign; acc: { id: string; name?: string }; isGm: boolean;
   save: () => void; changed: (sheetId: string) => void;
   postAction: (text: string) => void; whisperGm: (text: string) => void;
+  tokenUpdated?: (t: Token) => void; // a rest changed HP: the sheet's tokens show it
 }) {
   const actor: Actor = { id: ctx.acc.id, isGm: ctx.isGm };
   let count = 0, since = Date.now();
@@ -192,6 +195,7 @@ export function registerCastHandlers(socket: Sock, ctx: {
       if ("error" in r) return ack(r);
       ctx.save();
       ctx.changed(sheet.id);
+      for (const tk of syncTokens(ctx.camp, sheet.id)) ctx.tokenUpdated?.(tk); // tokens follow the sheet's new HP
       ctx.postAction(r.text);
       ack({ ok: true, text: r.text });
     } catch (e) {

@@ -10,6 +10,7 @@ import { requestClass } from "./classRequest";
 import { Boxes, CastDialog, SpellSlots, castCall } from "./SpellSlots";
 import { RestButtons } from "./Rest";
 import { CharacterWizard } from "./CharacterWizard";
+import { ProfileCardButton } from "./ProfileCard"; // batch 85
 
 // number fields of the sheet have no up / down arrows (type the number)
 const NO_SPIN_CSS = ".vtt-nospin::-webkit-inner-spin-button,.vtt-nospin::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.vtt-nospin{-moz-appearance:textfield;appearance:textfield}";
@@ -621,6 +622,7 @@ export function SheetWindow(
             </button>
           )
         )}
+        <ProfileCardButton sheetId={sheet.id} name={sheet.name} style={headIcon} standalone={standalone} isGm={isGm} />
         {isGm && (
           <button
             title="Duplicate this sheet (a copy named ... (copy), not on the map yet)" aria-label="Duplicate sheet"

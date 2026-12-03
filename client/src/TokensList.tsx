@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import type { Token } from "./types";
 import type { SheetsApi } from "./useSheets";
 
@@ -6,6 +6,7 @@ import type { SheetsApi } from "./useSheets";
 //   On this map: every token you can see. HP is typed here; ⌖ shows it on the map; ▶ opens its sheet
 //                (GM: "+" makes a sheet for a token that has none). Click the name to select it (toolbar on the map).
 //   Not on this map: sheets that have no token here. ⤓ (GM) puts one on the map; ▶ opens the sheet.
+//   Search (batch 83): type part of a name to filter both lists.
 const rowStyle = (sel: boolean): CSSProperties => ({
   display: "flex", alignItems: "center", gap: 6, padding: "5px 6px", borderRadius: 8,
   border: sel ? "2px solid #f1c40f" : "1px solid var(--vtt-border, #e3e3e3)", background: sel ? "#f1c40f26" : "transparent", marginBottom: 4,
@@ -62,6 +63,12 @@ export function TokensList(props: {
   const canEdit = (t: Token) => isGm || t.ownerId === props.meId;
   const onMap = new Set(tokens.map((t) => t.sheetId).filter(Boolean));
   const offMap = props.hasSheets ? Object.values(sheets.sheets).filter((s) => !onMap.has(s.id)) : [];
+  const [q, setQ] = useState("");
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = (name: string) => words.every((w) => name.toLowerCase().includes(w));
+  const shownTokens = tokens.filter((t) => hit(t.label ?? ""));
+  const shownOff = offMap.filter((s) => hit(s.name || "Unnamed"));
+  const count = (shown: number, all: number) => (words.length ? `${shown} of ${all}` : String(all));
   const run = async (p: Promise<{ error?: string }>) => {
     const r = await p;
     if (r.error) props.note(r.error);
@@ -69,9 +76,16 @@ export function TokensList(props: {
 
   return (
     <div>
-      <div style={head}>On this map ({tokens.length})</div>
+      {(tokens.length + offMap.length > 0 || q) && (
+        <input
+          type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name" aria-label="Search tokens by name"
+          style={{ width: "100%", boxSizing: "border-box", marginTop: 6, padding: "4px 8px", borderRadius: 6, border: "1px solid var(--vtt-border, #ccc)", background: "var(--vtt-bg, #fff)", color: "inherit" }}
+        />
+      )}
+      <div style={head}>On this map ({count(shownTokens.length, tokens.length)})</div>
       {tokens.length === 0 && <div style={{ color: "var(--vtt-subtext, #777)", fontSize: 13 }}>No tokens yet.</div>}
-      {tokens.map((t) => {
+      {tokens.length > 0 && shownTokens.length === 0 && <div style={{ color: "var(--vtt-subtext, #777)", fontSize: 13 }}>No token matches.</div>}
+      {shownTokens.map((t) => {
         const sheet = t.sheetId ? sheets.sheets[t.sheetId] : undefined;
         const edit = canEdit(t);
         return (
@@ -119,8 +133,9 @@ export function TokensList(props: {
 
       {offMap.length > 0 && (
         <>
-          <div style={head}>Not on this map ({offMap.length})</div>
-          {offMap.map((s) => {
+          <div style={head}>Not on this map ({count(shownOff.length, offMap.length)})</div>
+          {shownOff.length === 0 && <div style={{ color: "var(--vtt-subtext, #777)", fontSize: 13 }}>No character matches.</div>}
+          {shownOff.map((s) => {
             const saved = props.library?.find((x) => x.sheetId === s.id && x.image)?.image;
             const portrait = saved || (typeof s.values.portrait === "string" ? s.values.portrait : undefined);
             return (

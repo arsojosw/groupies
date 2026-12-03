@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { socket } from "./socket";
 
-export type WeatherKind = "none" | "rain" | "snow" | "embers" | "storm" | "fog" | "mist";
+export type WeatherKind = "none" | "rain" | "snow" | "embers" | "storm" | "fog" | "mist"
+  | "autumn" | "sakura" | "sunlight_tl" | "sunlight_tc" | "sunlight_tr"; // sunlight: rays from the top left / top / top right
 export type Weather = { kind: WeatherKind; level: 1 | 2 | 3; tint?: string }; // tint "#rrggbb": paid tiers
 
-const KINDS: WeatherKind[] = ["none", "rain", "snow", "embers", "storm", "fog", "mist"];
+const KINDS: WeatherKind[] = ["none", "rain", "snow", "embers", "storm", "fog", "mist", "autumn", "sakura", "sunlight_tl", "sunlight_tc", "sunlight_tr"];
 const REDUCE_KEY = "vtt:reduceFx";
 
 const clean = (w: unknown): Weather => {

@@ -7,6 +7,7 @@ import {
 } from "./feats5e";
 import { onClassRequest, takeClassRequest, type ClassRequest } from "./classRequest";
 import { equipmentOf, loadItems, planItem, rarityOf, summary, typeOf, type ItemData } from "./items5e";
+import { levelText, loadSpells, planSpell, schoolOf, spellSummary, type SpellData } from "./spells5e";
 import {
   NOT_ALLOWED, describe, loadReference, planBackground, planClass, planRace, resolve, subclassesOf, subracesOf, type RefData, type RefKind,
 } from "./reference5e";
@@ -15,7 +16,7 @@ import {
 // 5e.tools data, see what they give, and apply one to a character sheet (same preview + Apply as the importers).
 // Classes (class 1) and backgrounds can also add their starting equipment (choice A / B) to the sheet's Inventory.
 type Any = Record<string, any>;
-type Kind = RefKind | "item" | "feat";
+type Kind = RefKind | "item" | "feat" | "spell";
 type FeatSrc = "feat" | "opt" | "monster";
 const FEAT_SRCS: { id: FeatSrc; label: string }[] = [
   { id: "feat", label: "Feats" },
@@ -28,6 +29,7 @@ const KINDS: { id: Kind; label: string }[] = [
   { id: "race", label: "Races / species" },
   { id: "background", label: "Backgrounds" },
   { id: "item", label: "Items" },
+  { id: "spell", label: "Spells" },
   { id: "feat", label: "Feats & options" },
 ];
 
@@ -41,6 +43,10 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
   const [equipChoice, setEquipChoice] = useState<Record<number, string>>({});
   const [qty, setQty] = useState(1);
   const [fd, setFd] = useState<FeatData | null>(null); // feats, class options, monster traits
+  const [sd, setSd] = useState<SpellData | null>(null); // spells (data/spells)
+  const [spLevel, setSpLevel] = useState(""); // filter: "" = any, "0" = cantrips, "1".."9"
+  const [spClass, setSpClass] = useState(""); // filter: a class name
+  const [spPrepared, setSpPrepared] = useState(true);
   const [featSrc, setFeatSrc] = useState<FeatSrc>("feat");
   const [optChosen, setOptChosen] = useState<Record<string, string[]>>({}); // class panel: options picked, by progression
   const [q, setQ] = useState("");
@@ -69,6 +75,7 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
       setItemsMsg(d.items.length ? "" : "No items found. Put 5e.tools' items-base.json and items.json in client/public/data.");
     });
     loadFeats().then(setFd);
+    loadSpells().then(setSd);
     loadReference().then((d) => {
       setData(d);
       const n = d.classes.length + d.races.length + d.backgrounds.length;
@@ -80,15 +87,23 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
     if (!data) return [] as Any[];
     const all = kind === "class" ? data.classes : kind === "race" ? data.races : kind === "background" ? data.backgrounds
       : kind === "feat" ? (featSrc === "feat" ? fd?.feats : featSrc === "opt" ? fd?.optionalFeatures : fd?.monsterFeatures) ?? []
+      : kind === "spell" ? (sd?.spells ?? []).filter((e) => (spLevel === "" || Number(e.level) === Number(spLevel)) && (!spClass || sd!.classesOf(e).some((c) => c.name === spClass)))
       : items?.items ?? [];
     const t = q.trim().toLowerCase();
     const monster = kind === "feat" && featSrc === "monster"; // generic monster mechanics: no SRD mark
-    const sub = (e: Any) => (kind === "item" ? typeOf(e) : kind === "feat" ? (featSrc === "feat" ? featCategory(e) : featSrc === "opt" ? optionType(e) : String(e.example ?? "")) : "");
+    const sub = (e: Any) => (kind === "item" ? typeOf(e) : kind === "spell" ? schoolOf(e) : kind === "feat" ? (featSrc === "feat" ? featCategory(e) : featSrc === "opt" ? optionType(e) : String(e.example ?? "")) : "");
     return all
       .filter((e) => (monster || !srdOnly || isSrd(e)) && (!t || String(e.name).toLowerCase().includes(t) || sub(e).toLowerCase().includes(t)))
       .sort((a, b) => String(a.name).localeCompare(String(b.name)) || String(a.source).localeCompare(String(b.source)))
       .slice(0, 60);
-  }, [data, items, kind, q, srdOnly, fd, featSrc]);
+  }, [data, items, kind, q, srdOnly, fd, featSrc, sd, spLevel, spClass]);
+  // the class names the spell data knows (Bard, Cleric...)
+  const spellClasses = useMemo(() => {
+    if (!sd) return [] as string[];
+    const names = new Set<string>();
+    for (const s of sd.spells) for (const c of sd.classesOf(s)) names.add(c.name);
+    return [...names].sort();
+  }, [sd]);
 
   const subs = useMemo(() => {
     if (!data || !pick) return [] as Any[];
@@ -159,13 +174,14 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
       const sub = subOf(subKey);
       const eq = { data: items, choice: equipChoice, on: equipOn };
       if (kind === "item") return planItem(pick, qty);
+      if (kind === "spell") return sd ? planSpell(pick, v, sd.classesOf, spPrepared) : null;
       if (kind === "feat") return featSrc === "feat" ? planFeat(pick, v) : featSrc === "opt" ? planOption(pick, v) : planMonsterTrait(pick, v);
       return kind === "class" ? planClass(data, pick, sub, slot, v, eq, lvl ?? sheetLevel, { fd, chosen: optChosen, srdOnly }) : kind === "race" ? planRace(data, pick, sub, v) : planBackground(data, pick, v, eq);
     } catch (e) {
       console.warn("reference plan", e);
       return null;
     }
-  }, [data, items, pick, subKey, slot, sheet, kind, equipChoice, equipOn, qty, lvl, fd, optChosen, featSrc, srdOnly]);
+  }, [data, items, pick, subKey, slot, sheet, kind, equipChoice, equipOn, qty, lvl, fd, optChosen, featSrc, srdOnly, sd, spPrepared]);
   // class panel: what the class (and subclass) lets you choose at this level
   const progs = useMemo(() => {
     if (kind !== "class" || !data || !pick || !sheet) return [];
@@ -195,7 +211,7 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
 
   return (
     <details ref={detailsRef} style={{ marginBottom: 14 }} onToggle={(e: { currentTarget: HTMLDetailsElement }) => { if (e.currentTarget.open) start(); }}>
-      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Classes, races, backgrounds & items</summary>
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Classes, races, backgrounds, items & spells</summary>
       <div style={{ ...gray, margin: "4px 0 6px" }}>From the 5e.tools data in client/public/data. Pick one, choose a sheet, check the preview, Apply.</div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         {KINDS.filter((k) => k.id !== "feat" || data).map((k) => (
@@ -218,6 +234,26 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
           ))}
         </div>
       )}
+      {kind === "spell" && !sd && data && <div style={{ ...gray, marginTop: 6 }}>Loading spells...</div>}
+      {kind === "spell" && sd && !sd.spells.length && (
+        <div style={{ ...gray, marginTop: 6 }}>No spells found. Put 5e.tools' data/spells folder (index.json, sources.json, spells-*.json) in client/public/data/spells.</div>
+      )}
+      {kind === "spell" && sd && sd.spells.length > 0 && !pick && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6, fontSize: 13 }}>
+          <label>Level{" "}
+            <select value={spLevel} onChange={(e) => setSpLevel(e.target.value)}>
+              <option value="">Any</option>
+              {Array.from({ length: 10 }, (_, n) => <option key={n} value={String(n)}>{n === 0 ? "Cantrip" : n}</option>)}
+            </select>
+          </label>
+          <label>Class{" "}
+            <select value={spClass} onChange={(e) => setSpClass(e.target.value)}>
+              <option value="">Any</option>
+              {spellClasses.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
       {kind === "feat" && fd && !fd.feats.length && !fd.optionalFeatures.length && (
         <div style={{ ...gray, marginTop: 6 }}>No feats found. Put 5e.tools' feats.json, optionalfeatures.json and monsterfeatures.json in client/public/data.</div>
       )}
@@ -233,6 +269,7 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
               <span style={{ flex: 1, minWidth: 0 }}>
                 <b>{e.name}</b>
                 {kind === "item" && <span style={{ ...gray, display: "block", fontSize: 11 }}>{typeOf(e)}{rarityOf(e) ? ` · ${rarityOf(e)}` : ""}</span>}
+                {kind === "spell" && <span style={{ ...gray, display: "block", fontSize: 11 }}>{levelText(Number(e.level) || 0)} · {schoolOf(e)}</span>}
                 {kind === "feat" && (
                   <span style={{ ...gray, display: "block", fontSize: 11 }}>
                     {featSrc === "feat" ? featCategory(e) : featSrc === "opt" ? optionType(e) : e.example ? `e.g. ${e.example}` : "Monster trait"}
@@ -256,6 +293,8 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
           </div>
           {kind === "item" && <div style={{ ...gray, marginTop: 4 }}>{summary(pick)}</div>}
           {kind === "item" && describe(pick) && <div style={{ ...gray, marginTop: 4 }}>{describe(pick)}</div>}
+          {kind === "spell" && <div style={{ ...gray, marginTop: 4 }}>{spellSummary(pick)}</div>}
+          {kind === "spell" && describe(pick) && <div style={{ ...gray, marginTop: 4 }}>{describe(pick)}</div>}
           {(kind === "race" || kind === "background") && describe(resolve(pick, kind === "race" ? data.races : data.backgrounds).e) && (
             <div style={{ ...gray, marginTop: 4 }}>{describe(resolve(pick, kind === "race" ? data.races : data.backgrounds).e)}</div>
           )}
@@ -285,6 +324,11 @@ export function ReferenceBrowser({ api }: { api: SheetsApi }) {
                 <select value={lvl ?? sheetLevel} onChange={(e) => setLvl(Number(e.target.value))}>
                   {Array.from({ length: 20 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
                 </select>
+              </label>
+            )}
+            {kind === "spell" && Number(pick.level) > 0 && (
+              <label title="Ticked: the spell is prepared on the sheet">
+                <input type="checkbox" checked={spPrepared} onChange={(e) => setSpPrepared(e.target.checked)} /> Prepared
               </label>
             )}
             {kind === "item" && (

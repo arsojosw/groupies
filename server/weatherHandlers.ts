@@ -5,7 +5,8 @@
 //   the hello's answer also has canTint (GM on a paid tier)
 import type { Campaign } from "./store";
 
-export const WEATHER_KINDS = ["none", "rain", "snow", "embers", "storm", "fog", "mist"] as const;
+// sunlight_tl / _tc / _tr: harsh sunlight rays from the top left corner, the top centre or the top right corner
+export const WEATHER_KINDS = ["none", "rain", "snow", "embers", "storm", "fog", "mist", "autumn", "sakura", "sunlight_tl", "sunlight_tc", "sunlight_tr"] as const;
 export type WeatherKind = (typeof WEATHER_KINDS)[number];
 export type Weather = { kind: WeatherKind; level: 1 | 2 | 3; tint?: string };
 export const TINT_PAID_ONLY = "Colour tints are for paid tiers (Basic, Pro, Master)";

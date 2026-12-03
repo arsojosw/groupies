@@ -21,7 +21,7 @@ export type SheetView = {
 // One entry of the Library Contents (a trait, class feature, item, spell...): values are one row of the list `list`
 export type ContentEntry = {
   id: string; list: string; name: string; values: Record<string, string | number | boolean>;
-  createdAt: number; updatedAt: number;
+  createdAt: number; updatedAt: number; hidden?: boolean; // batch 83: the GM hid it from players
 };
 export type SheetsHello = EngineInfo & { sheets: SheetView[]; content?: ContentEntry[]; isGm?: boolean };
 

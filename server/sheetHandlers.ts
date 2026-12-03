@@ -17,7 +17,7 @@
 // Server -> browser: engine, sheets (the full list), sheet (one, new or changed), sheetRemoved (an id),
 //   content (the whole Library Contents list)
 import { save, type Account, type Campaign, type Roll, type Token } from "./store";
-import { addContent, contentToSheet, deleteContent, updateContent, visibleContent } from "./contents";
+import { addContent, contentToSheet, deleteContent, setContentHidden, updateContent, visibleContent } from "./contents"; // + setContentHidden: batch 83
 import { createSheetForToken, linkToken, rollerImage, syncTokens, tokenHpToSheet as hpToSheet } from "./sheetTokens";
 import {
   assignSheet, canView, changeMany, changeSheet, createSheet, deleteSheet, duplicateSheet, engineInfo, lockSheet, portraitOf, rollFromSheet,
@@ -126,7 +126,7 @@ export function registerSheetHandlers(
   };
 
   on("sheetsHello", [10, 10_000], (_p, done) =>
-    done({ ...engineInfo(camp), isGm: actor.isGm, sheets: visibleSheets(camp, actor), content: visibleContent(camp) })
+    done({ ...engineInfo(camp), isGm: actor.isGm, sheets: visibleSheets(camp, actor), content: visibleContent(camp, actor.isGm) })
   );
 
   on("setEngine", [10, 10_000], (p, done) => {
@@ -137,7 +137,7 @@ export function registerSheetHandlers(
     for (const c of inCamp(camp)) {
       c.socket.emit("engine", engineInfo(camp));
       c.socket.emit("sheets", visibleSheets(camp, c.actor));
-      c.socket.emit("content", visibleContent(camp));
+      c.socket.emit("content", visibleContent(camp, c.actor.isGm));
     }
     done({ ok: true });
   });
@@ -201,10 +201,10 @@ export function registerSheetHandlers(
   });
 
   const pushContent = () => {
-    for (const c of inCamp(camp)) c.socket.emit("content", visibleContent(camp));
+    for (const c of inCamp(camp)) c.socket.emit("content", visibleContent(camp, c.actor.isGm)); // players: not the hidden ones (batch 83)
   };
   on("contentAdd", [30, 10_000], (p, done) => {
-    const r = addContent(camp, p.list, p.values, actor);
+    const r = addContent(camp, p.list, p.values, actor, p.hidden);
     if ("error" in r) return done(r);
     save();
     pushContent();
@@ -219,6 +219,14 @@ export function registerSheetHandlers(
   });
   on("contentDelete", [30, 10_000], (p, done) => {
     const r = deleteContent(camp, p.id, actor);
+    if ("error" in r) return done(r);
+    save();
+    pushContent();
+    done({ ok: true });
+  });
+  // GM: show a library entry to the players or hide it (batch 83)
+  on("contentHidden", [60, 10_000], (p, done) => {
+    const r = setContentHidden(camp, p.id, p.hidden, actor);
     if ("error" in r) return done(r);
     save();
     pushContent();

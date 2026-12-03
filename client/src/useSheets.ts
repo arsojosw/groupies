@@ -102,7 +102,8 @@ export function useSheets() {
   const duplicate = useCallback((id: string) => call("sheetDuplicate", { id }), []);
   const sheetForToken = useCallback((tokenId: string) => call("tokenSheet", { tokenId }), []);
   const clearPortrait = useCallback((id: string) => call("sheetPortraitClear", { id }), []);
-  const contentAdd = useCallback((list: string, values: Record<string, unknown>) => call("contentAdd", { list, values }), []);
+  const contentAdd = useCallback((list: string, values: Record<string, unknown>, hidden?: boolean) => call("contentAdd", { list, values, hidden }), []);
+  const contentHidden = useCallback((id: string, hidden: boolean) => call("contentHidden", { id, hidden }), []); // batch 83
   const contentUpdate = useCallback((id: string, values: Record<string, unknown>) => call("contentUpdate", { id, values }), []);
   const contentDelete = useCallback((id: string) => call("contentDelete", { id }), []);
   const contentToSheet = useCallback((id: string, sheetId: string) => call("contentToSheet", { id, sheetId }), []);
@@ -110,7 +111,7 @@ export function useSheets() {
 
   return {
     ...info, sheets, ready, content, meGm, openId, openSheet: setOpenId,
-    setEngine, create, change, assign, lock, remove, roll, use, changes, linkToken, createToken, sheetForToken, duplicate, clearPortrait, contentAdd, contentUpdate, contentDelete, contentToSheet,
+    setEngine, create, change, assign, lock, remove, roll, use, changes, linkToken, createToken, sheetForToken, duplicate, clearPortrait, contentAdd, contentUpdate, contentDelete, contentToSheet, contentHidden,
   };
 }
 
